@@ -1,0 +1,6 @@
+{
+  "name": "رنين — خطك الدولي الدائم",
+  "description": "موقع اتصال دولي عبر الإنترنت يتيح اختيار رقم دولي دائم ومميز وإجراء واستقبال المكالمات الصوتية عبر واجهة موبايل تفاعلية بتقنية WebRTC.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

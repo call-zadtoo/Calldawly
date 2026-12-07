@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cairo', 'IBM Plex Sans Arabic', sans-serif;
+    --font-sans: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f5f6f8;
+    color: #0f172a;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile smartphone keypad press */
+.keypad-btn {
+  transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
+}
+
+.keypad-btn:active {
+  transform: scale(0.93);
+}
+
+@keyframes ring-ripple {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.animate-ring-ripple {
+  animation: ring-ripple 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-ring-ripple-delay {
+  animation: ring-ripple 1.6s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ring-ripple,
+  .animate-ring-ripple-delay {
+    animation: none;
+  }
+}
