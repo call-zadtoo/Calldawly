@@ -1,0 +1,1110 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'thrayanabil2026@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLineId(normalized) {
+      return normalized is string && normalized.size() >= 7 && normalized.size() <= 16 && normalized.matches('^[0-9]{7,16}$');
+    }
+
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidPinAccountId(accountId) {
+      return accountId is string && accountId.size() == 36 && accountId.matches('^pin_[a-f0-9]{32}$');
+    }
+
+    function isValidAvatarUrl(val) {
+      return val is string &&
+        val.size() <= 60000 &&
+        (val == '' || val.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'));
+    }
+
+    function isValidAudioDataUrl(val) {
+      return val is string &&
+        val.size() <= 220000 &&
+        (val == '' || val.matches('^data:audio/[a-zA-Z0-9.+-]+(;codecs=[a-zA-Z0-9.,_-]+)?;base64,[A-Za-z0-9+/=]+$'));
+    }
+
+    function isValidBlockedList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 200 &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 32));
+    }
+
+    function isValidHoldKind(val) {
+      return val in ['none', 'trial_grace', 'pending_payment', 'replaced_hold'];
+    }
+
+    function isValidEpochMs(val) {
+      return val is int && val >= 0 && val <= 9999999999999;
+    }
+
+    function isLineLockReclaimable(lockData) {
+      return (
+        (!('holdUntilMs' in lockData) || lockData.holdUntilMs == 0 || request.time.toMillis() > lockData.holdUntilMs) &&
+        (lockData.active == false || ('holdUntilMs' in lockData && lockData.holdUntilMs > 0 && request.time.toMillis() > lockData.holdUntilMs))
+      );
+    }
+
+    function isValidLineLock(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'ownerType',
+          'active',
+          'lockProof',
+          'proofEcho',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'ownerType',
+          'active',
+          'lockProof',
+          'proofEcho',
+          'holdKind',
+          'holdUntilMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerType in ['google', 'pin'] &&
+        data.active is bool &&
+        data.lockProof is string &&
+        data.lockProof.size() <= 64 &&
+        data.proofEcho is string &&
+        data.proofEcho.size() <= 64 &&
+        (!('holdKind' in data) || isValidHoldKind(data.holdKind)) &&
+        (!('holdUntilMs' in data) || isValidEpochMs(data.holdUntilMs)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLineDirectory(data) {
+      return data.keys().hasAll(['active', 'ownerType', 'updatedAt']) &&
+        data.keys().hasOnly(['active', 'ownerType', 'holdKind', 'holdUntilMs', 'updatedAt']) &&
+        data.active is bool &&
+        data.ownerType in ['google', 'pin'] &&
+        (!('holdKind' in data) || isValidHoldKind(data.holdKind)) &&
+        (!('holdUntilMs' in data) || isValidEpochMs(data.holdUntilMs)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLinePublicMeta(data) {
+      return data.keys().hasAll(['displayName', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'displayName',
+          'isGolden',
+          'goldenExpiresAt',
+          'banned',
+          'rejectAllCalls',
+          'awayGreetingMode',
+          'awayGreetingText',
+          'awayGreetingAudio',
+          'updatedAt'
+        ]) &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 32 &&
+        (!('isGolden' in data) || data.isGolden is bool) &&
+        (!('goldenExpiresAt' in data) || (data.goldenExpiresAt is string && data.goldenExpiresAt.size() <= 40)) &&
+        (!('banned' in data) || data.banned is bool) &&
+        (!('rejectAllCalls' in data) || data.rejectAllCalls is bool) &&
+        (!('awayGreetingMode' in data) || data.awayGreetingMode in ['none', 'tts', 'recorded']) &&
+        (!('awayGreetingText' in data) || (data.awayGreetingText is string && data.awayGreetingText.size() <= 240)) &&
+        (!('awayGreetingAudio' in data) || isValidAudioDataUrl(data.awayGreetingAudio)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPinLookup(data) {
+      return data.keys().hasAll(['accountId', 'normalized', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['accountId', 'normalized', 'active', 'createdAt', 'updatedAt']) &&
+        isValidPinAccountId(data.accountId) &&
+        isValidLineId(data.normalized) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPinAccount(data) {
+      return data.keys().hasAll([
+          'accountId',
+          'normalized',
+          'formatted',
+          'countryCode',
+          'dialCode',
+          'displayName',
+          'verifyHash',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'accountId',
+          'normalized',
+          'formatted',
+          'countryCode',
+          'dialCode',
+          'displayName',
+          'avatarUrl',
+          'verifyHash',
+          'active',
+          'isGolden',
+          'goldenExpiresAt',
+          'lineTier',
+          'trialExpiresAtMs',
+          'graceUntilMs',
+          'pendingHoldExpiresAtMs',
+          'hasUsedFreeTrial',
+          'purged',
+          'pendingNormalized',
+          'pendingFormatted',
+          'pendingCountryCode',
+          'pendingDialCode',
+          'pendingHoldUntilMs',
+          'banned',
+          'rejectAllCalls',
+          'awayGreetingMode',
+          'awayGreetingText',
+          'awayGreetingAudio',
+          'blockedNumbers',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidPinAccountId(data.accountId) &&
+        isValidLineId(data.normalized) &&
+        data.formatted is string &&
+        data.formatted.size() >= 7 &&
+        data.formatted.size() <= 32 &&
+        data.countryCode is string &&
+        data.countryCode.size() >= 2 &&
+        data.countryCode.size() <= 6 &&
+        data.dialCode is string &&
+        data.dialCode.size() >= 2 &&
+        data.dialCode.size() <= 6 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 32 &&
+        (!('avatarUrl' in data) || isValidAvatarUrl(data.avatarUrl)) &&
+        isValidHex64(data.verifyHash) &&
+        data.active is bool &&
+        (!('isGolden' in data) || data.isGolden is bool) &&
+        (!('goldenExpiresAt' in data) || (data.goldenExpiresAt is string && data.goldenExpiresAt.size() <= 40)) &&
+        (!('lineTier' in data) || data.lineTier in ['free_trial', 'golden', 'pending_payment']) &&
+        (!('trialExpiresAtMs' in data) || isValidEpochMs(data.trialExpiresAtMs)) &&
+        (!('graceUntilMs' in data) || isValidEpochMs(data.graceUntilMs)) &&
+        (!('pendingHoldExpiresAtMs' in data) || isValidEpochMs(data.pendingHoldExpiresAtMs)) &&
+        (!('hasUsedFreeTrial' in data) || data.hasUsedFreeTrial is bool) &&
+        (!('purged' in data) || data.purged is bool) &&
+        (!('pendingNormalized' in data) || (data.pendingNormalized is string && data.pendingNormalized.size() <= 16)) &&
+        (!('pendingFormatted' in data) || (data.pendingFormatted is string && data.pendingFormatted.size() <= 32)) &&
+        (!('pendingCountryCode' in data) || (data.pendingCountryCode is string && data.pendingCountryCode.size() <= 6)) &&
+        (!('pendingDialCode' in data) || (data.pendingDialCode is string && data.pendingDialCode.size() <= 6)) &&
+        (!('pendingHoldUntilMs' in data) || isValidEpochMs(data.pendingHoldUntilMs)) &&
+        (!('banned' in data) || data.banned is bool) &&
+        (!('rejectAllCalls' in data) || data.rejectAllCalls is bool) &&
+        (!('awayGreetingMode' in data) || data.awayGreetingMode in ['none', 'tts', 'recorded']) &&
+        (!('awayGreetingText' in data) || (data.awayGreetingText is string && data.awayGreetingText.size() <= 240)) &&
+        (!('awayGreetingAudio' in data) || isValidAudioDataUrl(data.awayGreetingAudio)) &&
+        (!('blockedNumbers' in data) || isValidBlockedList(data.blockedNumbers)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'normalized',
+          'formatted',
+          'countryCode',
+          'dialCode',
+          'displayName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'normalized',
+          'formatted',
+          'countryCode',
+          'dialCode',
+          'displayName',
+          'avatarUrl',
+          'isGolden',
+          'goldenExpiresAt',
+          'lineTier',
+          'trialExpiresAtMs',
+          'graceUntilMs',
+          'pendingHoldExpiresAtMs',
+          'hasUsedFreeTrial',
+          'purged',
+          'pendingNormalized',
+          'pendingFormatted',
+          'pendingCountryCode',
+          'pendingDialCode',
+          'pendingHoldUntilMs',
+          'banned',
+          'rejectAllCalls',
+          'awayGreetingMode',
+          'awayGreetingText',
+          'awayGreetingAudio',
+          'blockedNumbers',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        isValidLineId(data.normalized) &&
+        data.formatted is string &&
+        data.formatted.size() >= 7 &&
+        data.formatted.size() <= 32 &&
+        data.countryCode is string &&
+        data.countryCode.size() >= 2 &&
+        data.countryCode.size() <= 6 &&
+        data.dialCode is string &&
+        data.dialCode.size() >= 2 &&
+        data.dialCode.size() <= 6 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 32 &&
+        (!('avatarUrl' in data) || isValidAvatarUrl(data.avatarUrl)) &&
+        (!('isGolden' in data) || data.isGolden is bool) &&
+        (!('goldenExpiresAt' in data) || (data.goldenExpiresAt is string && data.goldenExpiresAt.size() <= 40)) &&
+        (!('lineTier' in data) || data.lineTier in ['free_trial', 'golden', 'pending_payment']) &&
+        (!('trialExpiresAtMs' in data) || isValidEpochMs(data.trialExpiresAtMs)) &&
+        (!('graceUntilMs' in data) || isValidEpochMs(data.graceUntilMs)) &&
+        (!('pendingHoldExpiresAtMs' in data) || isValidEpochMs(data.pendingHoldExpiresAtMs)) &&
+        (!('hasUsedFreeTrial' in data) || data.hasUsedFreeTrial is bool) &&
+        (!('purged' in data) || data.purged is bool) &&
+        (!('pendingNormalized' in data) || (data.pendingNormalized is string && data.pendingNormalized.size() <= 16)) &&
+        (!('pendingFormatted' in data) || (data.pendingFormatted is string && data.pendingFormatted.size() <= 32)) &&
+        (!('pendingCountryCode' in data) || (data.pendingCountryCode is string && data.pendingCountryCode.size() <= 6)) &&
+        (!('pendingDialCode' in data) || (data.pendingDialCode is string && data.pendingDialCode.size() <= 6)) &&
+        (!('pendingHoldUntilMs' in data) || isValidEpochMs(data.pendingHoldUntilMs)) &&
+        (!('banned' in data) || data.banned is bool) &&
+        (!('rejectAllCalls' in data) || data.rejectAllCalls is bool) &&
+        (!('awayGreetingMode' in data) || data.awayGreetingMode in ['none', 'tts', 'recorded']) &&
+        (!('awayGreetingText' in data) || (data.awayGreetingText is string && data.awayGreetingText.size() <= 240)) &&
+        (!('awayGreetingAudio' in data) || isValidAudioDataUrl(data.awayGreetingAudio)) &&
+        (!('blockedNumbers' in data) || isValidBlockedList(data.blockedNumbers)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCallRecord(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'direction',
+          'peerNormalized',
+          'peerFormatted',
+          'peerName',
+          'peerCountryCode',
+          'status',
+          'durationSeconds',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'direction',
+          'peerNormalized',
+          'peerFormatted',
+          'peerName',
+          'peerCountryCode',
+          'status',
+          'durationSeconds',
+          'createdAt'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.direction in ['outgoing', 'incoming'] &&
+        data.peerNormalized is string &&
+        data.peerNormalized.size() >= 6 &&
+        data.peerNormalized.size() <= 32 &&
+        data.peerFormatted is string &&
+        data.peerFormatted.size() >= 6 &&
+        data.peerFormatted.size() <= 32 &&
+        data.peerName is string &&
+        data.peerName.size() >= 1 &&
+        data.peerName.size() <= 48 &&
+        data.peerCountryCode is string &&
+        data.peerCountryCode.size() <= 8 &&
+        data.status in ['answered', 'missed', 'declined', 'unavailable'] &&
+        data.durationSeconds is int &&
+        data.durationSeconds >= 0 &&
+        data.durationSeconds <= 86400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSavedContact(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'normalized',
+          'formatted',
+          'name',
+          'countryCode',
+          'isFavorite',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'normalized',
+          'formatted',
+          'name',
+          'countryCode',
+          'isFavorite',
+          'isBlocked',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.normalized is string &&
+        data.normalized.size() >= 6 &&
+        data.normalized.size() <= 32 &&
+        data.formatted is string &&
+        data.formatted.size() >= 6 &&
+        data.formatted.size() <= 32 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        data.countryCode is string &&
+        data.countryCode.size() <= 8 &&
+        data.isFavorite is bool &&
+        (!('isBlocked' in data) || data.isBlocked is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'peerNormalized',
+          'peerName',
+          'peerFormatted',
+          'senderNormalized',
+          'senderName',
+          'kind',
+          'isOutgoing',
+          'createdAtMs'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'peerNormalized',
+          'peerName',
+          'peerFormatted',
+          'senderNormalized',
+          'senderName',
+          'kind',
+          'text',
+          'mediaDataUrl',
+          'audioDurationSec',
+          'linkUrl',
+          'replyId',
+          'replySenderName',
+          'replyPreview',
+          'reactionsMap',
+          'deletedForAll',
+          'deletedForSelf',
+          'isOutgoing',
+          'createdAtMs'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.peerNormalized is string &&
+        data.peerNormalized.size() >= 6 &&
+        data.peerNormalized.size() <= 32 &&
+        data.peerName is string &&
+        data.peerName.size() >= 1 &&
+        data.peerName.size() <= 48 &&
+        data.peerFormatted is string &&
+        data.peerFormatted.size() >= 1 &&
+        data.peerFormatted.size() <= 32 &&
+        data.senderNormalized is string &&
+        data.senderNormalized.size() >= 6 &&
+        data.senderNormalized.size() <= 32 &&
+        data.senderName is string &&
+        data.senderName.size() >= 1 &&
+        data.senderName.size() <= 48 &&
+        data.kind in ['text', 'image', 'audio', 'link', 'voicemail'] &&
+        (!('text' in data) || (data.text is string && data.text.size() <= 1000)) &&
+        (!('mediaDataUrl' in data) || (data.mediaDataUrl is string && data.mediaDataUrl.size() <= 240000)) &&
+        (!('audioDurationSec' in data) || (data.audioDurationSec is number && data.audioDurationSec >= 0 && data.audioDurationSec <= 600)) &&
+        (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 300)) &&
+        (!('replyId' in data) || (data.replyId is string && data.replyId.size() <= 64)) &&
+        (!('replySenderName' in data) || (data.replySenderName is string && data.replySenderName.size() <= 48)) &&
+        (!('replyPreview' in data) || (data.replyPreview is string && data.replyPreview.size() <= 120)) &&
+        (!('reactionsMap' in data) || (data.reactionsMap is map && data.reactionsMap.size() <= 16)) &&
+        (!('deletedForAll' in data) || data.deletedForAll is bool) &&
+        (!('deletedForSelf' in data) || data.deletedForSelf is bool) &&
+        data.isOutgoing is bool &&
+        data.createdAtMs is int &&
+        data.createdAtMs >= 0;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['goldenPriceUsd', 'instapay', 'wallet', 'usdt', 'bank', 'updatedAt']) &&
+        data.keys().hasOnly(['goldenPriceUsd', 'instapay', 'wallet', 'usdt', 'bank', 'notes', 'updatedAt']) &&
+        data.goldenPriceUsd is number &&
+        data.goldenPriceUsd >= 1 &&
+        data.goldenPriceUsd <= 10000 &&
+        data.instapay is string &&
+        data.instapay.size() <= 160 &&
+        data.wallet is string &&
+        data.wallet.size() <= 160 &&
+        data.usdt is string &&
+        data.usdt.size() <= 160 &&
+        data.bank is string &&
+        data.bank.size() <= 240 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGoldenRequest(data) {
+      return data.keys().hasAll([
+          'normalized',
+          'formatted',
+          'displayName',
+          'accountType',
+          'accountId',
+          'paymentMethod',
+          'paymentRef',
+          'amountUsd',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'normalized',
+          'formatted',
+          'displayName',
+          'accountType',
+          'accountId',
+          'paymentMethod',
+          'paymentRef',
+          'amountUsd',
+          'status',
+          'expiresAt',
+          'replacesNormalized',
+          'pendingCountryCode',
+          'pendingDialCode',
+          'pendingPinLookupProof',
+          'pendingPinLockProof',
+          'pendingPinVerifyHash',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidLineId(data.normalized) &&
+        data.formatted is string &&
+        data.formatted.size() >= 7 &&
+        data.formatted.size() <= 32 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 32 &&
+        data.accountType in ['google', 'pin'] &&
+        data.accountId is string &&
+        data.accountId.size() >= 1 &&
+        data.accountId.size() <= 128 &&
+        data.paymentMethod in ['instapay', 'wallet', 'usdt', 'bank'] &&
+        data.paymentRef is string &&
+        data.paymentRef.size() >= 2 &&
+        data.paymentRef.size() <= 160 &&
+        data.amountUsd is number &&
+        data.amountUsd >= 1 &&
+        data.amountUsd <= 1000 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40)) &&
+        (!('replacesNormalized' in data) || (data.replacesNormalized is string && data.replacesNormalized.size() <= 16)) &&
+        (!('pendingCountryCode' in data) || (data.pendingCountryCode is string && data.pendingCountryCode.size() <= 6)) &&
+        (!('pendingDialCode' in data) || (data.pendingDialCode is string && data.pendingDialCode.size() <= 6)) &&
+        (!('pendingPinLookupProof' in data) || (data.pendingPinLookupProof is string && data.pendingPinLookupProof.size() <= 64)) &&
+        (!('pendingPinLockProof' in data) || (data.pendingPinLockProof is string && data.pendingPinLockProof.size() <= 64)) &&
+        (!('pendingPinVerifyHash' in data) || (data.pendingPinVerifyHash is string && data.pendingPinVerifyHash.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isParentUserOwner(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isParentPinAccountActive(accountId) {
+      return exists(/databases/$(database)/documents/pinAccounts/$(accountId)) &&
+        get(/databases/$(database)/documents/pinAccounts/$(accountId)).data.active == true;
+    }
+
+    match /lineDirectory/{normalized} {
+      allow get: if isValidLineId(normalized);
+      allow list: if isAdmin();
+      allow create, update: if (
+        isAdmin() ||
+        (
+          isValidLineId(normalized) &&
+          isValidLineDirectory(incoming()) &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/lineLocks/$(normalized)) &&
+          getAfter(/databases/$(database)/documents/lineLocks/$(normalized)).data.active == incoming().active
+        )
+      );
+      allow delete: if isAdmin() || (
+        isEmailVerified() &&
+        isValidLineId(normalized) &&
+        exists(/databases/$(database)/documents/lineLocks/$(normalized)) &&
+        get(/databases/$(database)/documents/lineLocks/$(normalized)).data.ownerUid == request.auth.uid
+      );
+    }
+
+    match /linePublicMeta/{normalized} {
+      allow get: if isValidLineId(normalized);
+      allow list: if false;
+      allow create, update: if isValidLineId(normalized) &&
+        isValidLinePublicMeta(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/lineLocks/$(normalized)) &&
+            (
+              (get(/databases/$(database)/documents/lineLocks/$(normalized)).data.ownerType == 'google' &&
+                isEmailVerified() &&
+                get(/databases/$(database)/documents/lineLocks/$(normalized)).data.ownerUid == request.auth.uid) ||
+              get(/databases/$(database)/documents/lineLocks/$(normalized)).data.ownerType == 'pin'
+            )
+          ) ||
+          existsAfter(/databases/$(database)/documents/lineLocks/$(normalized))
+        );
+      allow delete: if isAdmin() && isValidLineId(normalized);
+    }
+
+    match /lineLocks/{normalized} {
+      allow get: if isAdmin() || (isSignedIn() && isValidLineId(normalized) && (resource == null || existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidLineId(normalized) &&
+        isValidLineLock(incoming()) &&
+        incoming().active == true &&
+        incoming().proofEcho == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        !exists(/databases/$(database)/documents/lineLocks/$(normalized)) &&
+        (
+          (
+            isEmailVerified() &&
+            incoming().ownerType == 'google' &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().lockProof == ''
+          ) ||
+          (
+            incoming().ownerType == 'pin' &&
+            isValidPinAccountId(incoming().ownerUid) &&
+            isValidHex64(incoming().lockProof)
+          )
+        );
+      allow update: if isValidLineId(normalized) &&
+        isValidLineLock(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action 1: PIN owner releases their expired or replaced line lock by proving lockProof
+          (
+            existing().ownerType == 'pin' &&
+            existing().active == true &&
+            incoming().active == false &&
+            incoming().ownerType == 'pin' &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().lockProof == existing().lockProof &&
+            incoming().proofEcho == existing().lockProof &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'proofEcho', 'holdKind', 'holdUntilMs', 'updatedAt'])
+          ) ||
+          // Action 2: Released or expired-hold line lock reclaimed by Google or PIN user
+          (
+            isLineLockReclaimable(existing()) &&
+            incoming().active == true &&
+            incoming().proofEcho == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid',
+              'ownerType',
+              'active',
+              'lockProof',
+              'proofEcho',
+              'holdKind',
+              'holdUntilMs',
+              'updatedAt'
+            ]) &&
+            (
+              (
+                isEmailVerified() &&
+                incoming().ownerType == 'google' &&
+                incoming().ownerUid == request.auth.uid &&
+                incoming().lockProof == ''
+              ) ||
+              (
+                incoming().ownerType == 'pin' &&
+                isValidPinAccountId(incoming().ownerUid) &&
+                isValidHex64(incoming().lockProof)
+              )
+            )
+          ) ||
+          // Action 3: PIN owner rotates their 4-digit PIN on the same active line lock
+          (
+            existing().ownerType == 'pin' &&
+            existing().active == true &&
+            incoming().active == true &&
+            incoming().ownerType == 'pin' &&
+            incoming().ownerUid == existing().ownerUid &&
+            isValidHex64(incoming().lockProof) &&
+            incoming().lockProof != existing().lockProof &&
+            incoming().proofEcho == existing().lockProof &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lockProof', 'proofEcho', 'updatedAt'])
+          ) ||
+          // Action 4: Verified Google owner links/converts their active lock to a 4-digit PIN account
+          (
+            isEmailVerified() &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerType == 'pin' &&
+            isValidPinAccountId(incoming().ownerUid) &&
+            incoming().active == true &&
+            isValidHex64(incoming().lockProof) &&
+            incoming().proofEcho == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid',
+              'ownerType',
+              'active',
+              'lockProof',
+              'proofEcho',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() || (
+        isEmailVerified() &&
+        isValidLineId(normalized) &&
+        existing().ownerUid == request.auth.uid &&
+        isLineLockReclaimable(existing())
+      );
+    }
+
+    match /pinLookup/{lookupProof} {
+      allow get: if isValidHex64(lookupProof);
+      allow list: if isAdmin();
+      allow create: if isValidHex64(lookupProof) &&
+        isValidPinLookup(incoming()) &&
+        incoming().active == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)) &&
+        getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.ownerUid == incoming().accountId &&
+        getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.active == true;
+      allow update: if isValidHex64(lookupProof) &&
+        isValidPinLookup(incoming()) &&
+        incoming().normalized == existing().normalized &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().active == true &&
+            incoming().active == false &&
+            incoming().accountId == existing().accountId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)) &&
+            (
+              getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.active == false ||
+              getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.lockProof != get(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.lockProof
+            )
+          ) ||
+          (
+            existing().active == false &&
+            incoming().active == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'active', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)) &&
+            getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.ownerUid == incoming().accountId &&
+            getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.active == true
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /pinAccounts/{accountId} {
+      allow get: if isAdmin() || isValidPinAccountId(accountId);
+      allow list: if isAdmin();
+      allow create: if isValidPinAccountId(accountId) &&
+        isValidPinAccount(incoming()) &&
+        incoming().accountId == accountId &&
+        incoming().active == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('isGolden' in incoming()) || incoming().isGolden == false) &&
+        (!('banned' in incoming()) || incoming().banned == false) &&
+        (!('lineTier' in incoming()) || incoming().lineTier in ['free_trial', 'pending_payment']) &&
+        (!('purged' in incoming()) || incoming().purged == false) &&
+        existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)) &&
+        getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.ownerUid == accountId &&
+        getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.active == true;
+      allow update: if isValidPinAccountId(accountId) &&
+        isValidPinAccount(incoming()) &&
+        incoming().accountId == existing().accountId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().active == true &&
+            (
+              // Action 1: Update displayName, avatarUrl, or privacy/away settings
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'rejectAllCalls',
+                'awayGreetingMode',
+                'awayGreetingText',
+                'awayGreetingAudio',
+                'blockedNumbers',
+                'updatedAt'
+              ]) ||
+              // Action 2: Rotate 4-digit PIN (verifyHash) atomically with lineLocks lockProof rotation
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['verifyHash', 'updatedAt']) &&
+                existsAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)) &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.ownerUid == accountId &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.active == true &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.lockProof != get(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.lockProof
+              ) ||
+              // Action 3: Reserve a pending paid number selection (3-day hold) while keeping existing line intact
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'pendingNormalized',
+                  'pendingFormatted',
+                  'pendingCountryCode',
+                  'pendingDialCode',
+                  'pendingHoldUntilMs',
+                  'updatedAt'
+                ]) &&
+                incoming().pendingNormalized != '' &&
+                existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().pendingNormalized))
+              ) ||
+              // Action 4: Clear expired pending hold
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'pendingNormalized',
+                  'pendingFormatted',
+                  'pendingCountryCode',
+                  'pendingDialCode',
+                  'pendingHoldUntilMs',
+                  'updatedAt'
+                ]) &&
+                incoming().pendingNormalized == ''
+              )
+            )
+          ) ||
+          // Action 5: Deactivate purged/expired free trial or expired 3-day pending payment account
+          (
+            existing().active == true &&
+            incoming().active == false &&
+            incoming().purged == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'purged', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidPinAccountId(accountId);
+
+      match /callHistory/{callId} {
+        allow get: if isValidPinAccountId(accountId) && isValidId(callId) && isParentPinAccountActive(accountId);
+        allow list: if isValidPinAccountId(accountId) && existing().ownerUid == accountId && isParentPinAccountActive(accountId);
+        allow create: if isValidPinAccountId(accountId) &&
+          isValidId(callId) &&
+          isParentPinAccountActive(accountId) &&
+          isValidCallRecord(incoming()) &&
+          incoming().ownerUid == accountId &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if (isAdmin() || isParentPinAccountActive(accountId)) && isValidPinAccountId(accountId) && isValidId(callId);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isValidPinAccountId(accountId) && isValidId(contactId) && isParentPinAccountActive(accountId);
+        allow list: if isValidPinAccountId(accountId) && existing().ownerUid == accountId && isParentPinAccountActive(accountId);
+        allow create: if isValidPinAccountId(accountId) &&
+          isValidId(contactId) &&
+          isParentPinAccountActive(accountId) &&
+          isValidSavedContact(incoming()) &&
+          incoming().ownerUid == accountId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidPinAccountId(accountId) &&
+          isValidId(contactId) &&
+          isParentPinAccountActive(accountId) &&
+          isValidSavedContact(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().normalized == existing().normalized &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isFavorite', 'isBlocked', 'updatedAt']);
+        allow delete: if (isAdmin() || isParentPinAccountActive(accountId)) && isValidPinAccountId(accountId) && isValidId(contactId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidPinAccountId(accountId) && isValidId(messageId) && isParentPinAccountActive(accountId);
+        allow list: if isValidPinAccountId(accountId) && existing().ownerUid == accountId && isParentPinAccountActive(accountId);
+        allow create: if isValidPinAccountId(accountId) &&
+          isValidId(messageId) &&
+          isParentPinAccountActive(accountId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().ownerUid == accountId;
+        allow update: if isValidPinAccountId(accountId) &&
+          isValidId(messageId) &&
+          isParentPinAccountActive(accountId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reactionsMap',
+            'deletedForAll',
+            'deletedForSelf',
+            'text',
+            'mediaDataUrl',
+            'linkUrl'
+          ]);
+        allow delete: if (isAdmin() || isParentPinAccountActive(accountId)) && isValidPinAccountId(accountId) && isValidId(messageId);
+      }
+    }
+
+    match /users/{userId} {
+      allow get: if isAdmin() || (isOwner(userId) && isValidId(userId) && (resource == null || existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isEmailVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        (!('isGolden' in incoming()) || incoming().isGolden == false) &&
+        (!('banned' in incoming()) || incoming().banned == false) &&
+        (!('lineTier' in incoming()) || incoming().lineTier in ['free_trial', 'pending_payment']) &&
+        (!('purged' in incoming()) || incoming().purged == false) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)) &&
+        getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.ownerUid == request.auth.uid;
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isEmailVerified() &&
+            isOwner(userId) &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'rejectAllCalls',
+                'awayGreetingMode',
+                'awayGreetingText',
+                'awayGreetingAudio',
+                'blockedNumbers',
+                'updatedAt'
+              ]) ||
+              // Action: Reserve a pending paid number (3-day hold) while keeping existing line
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'pendingNormalized',
+                  'pendingFormatted',
+                  'pendingCountryCode',
+                  'pendingDialCode',
+                  'pendingHoldUntilMs',
+                  'updatedAt'
+                ]) &&
+                incoming().pendingNormalized != '' &&
+                existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().pendingNormalized))
+              ) ||
+              // Action: Clear expired pending hold
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'pendingNormalized',
+                  'pendingFormatted',
+                  'pendingCountryCode',
+                  'pendingDialCode',
+                  'pendingHoldUntilMs',
+                  'updatedAt'
+                ]) &&
+                incoming().pendingNormalized == ''
+              ) ||
+              // Action: Mark expired free trial or expired 3-day pending line as purged (preserving hasUsedFreeTrial)
+              (
+                incoming().purged == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'purged',
+                  'pendingNormalized',
+                  'pendingFormatted',
+                  'pendingCountryCode',
+                  'pendingDialCode',
+                  'pendingHoldUntilMs',
+                  'updatedAt'
+                ])
+              ) ||
+              // Action: Previously purged Google user picks a paid number (3-day pending_payment only, never free trial)
+              (
+                existing().purged == true &&
+                incoming().purged == false &&
+                incoming().lineTier == 'pending_payment' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'normalized',
+                  'formatted',
+                  'countryCode',
+                  'dialCode',
+                  'displayName',
+                  'lineTier',
+                  'pendingHoldExpiresAtMs',
+                  'purged',
+                  'updatedAt'
+                ]) &&
+                existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)) &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.ownerUid == request.auth.uid
+              )
+            )
+          )
+        );
+      allow delete: if isAdmin() || (
+        isEmailVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        existing().ownerUid == request.auth.uid
+      );
+
+      match /callHistory/{callId} {
+        allow get: if isOwner(userId) && isValidId(callId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid && isParentUserOwner(userId);
+        allow create: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(callId) &&
+          isParentUserOwner(userId) &&
+          isValidCallRecord(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if (isAdmin() || (isOwner(userId) && isParentUserOwner(userId))) && isValidId(callId);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isOwner(userId) && isValidId(contactId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid && isParentUserOwner(userId);
+        allow create: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(contactId) &&
+          isParentUserOwner(userId) &&
+          isValidSavedContact(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(contactId) &&
+          isParentUserOwner(userId) &&
+          isValidSavedContact(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().normalized == existing().normalized &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isFavorite', 'isBlocked', 'updatedAt']);
+        allow delete: if (isAdmin() || (isOwner(userId) && isParentUserOwner(userId))) && isValidId(contactId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid && isParentUserOwner(userId);
+        allow create: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(messageId) &&
+          isParentUserOwner(userId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().ownerUid == request.auth.uid;
+        allow update: if isEmailVerified() &&
+          isOwner(userId) &&
+          isValidId(messageId) &&
+          isParentUserOwner(userId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reactionsMap',
+            'deletedForAll',
+            'deletedForSelf',
+            'text',
+            'mediaDataUrl',
+            'linkUrl'
+          ]);
+        allow delete: if (isAdmin() || (isOwner(userId) && isParentUserOwner(userId))) && isValidId(messageId);
+      }
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidId(configId) &&
+        isValidAppConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    match /goldenRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (resource != null && (existing().accountType == 'pin' || isOwner(existing().accountId))));
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) &&
+        isValidGoldenRequest(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        isValidGoldenRequest(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+  }
+}

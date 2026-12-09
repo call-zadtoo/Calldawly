@@ -1,0 +1,382 @@
+{
+  "entities": {
+    "LineLock": {
+      "title": "LineLock",
+      "description": "Global uniqueness lock binding a normalized international virtual line number to either a Google UID or a 4-digit PIN account.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID or PIN accountId of the line owner.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerType": {
+          "type": "string",
+          "enum": ["google", "pin"],
+          "description": "Ownership authentication mode."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this line lock is currently active."
+        },
+        "lockProof": {
+          "type": "string",
+          "description": "SHA-256 lock proof for PIN-owned lines (empty for Google lines).",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "proofEcho": {
+          "type": "string",
+          "description": "Proof submitted during PIN release to match lockProof.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "holdKind": {
+          "type": "string",
+          "enum": ["none", "trial_grace", "pending_payment", "replaced_hold"],
+          "description": "Lifecycle hold state controlling when a number becomes reclaimable."
+        },
+        "holdUntilMs": {
+          "type": "number",
+          "description": "Epoch milliseconds after which the hold expires and the line becomes available."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the line was claimed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the line lock was updated."
+        }
+      },
+      "required": ["ownerUid", "ownerType", "active", "lockProof", "proofEcho", "createdAt", "updatedAt"]
+    },
+    "LineDirectoryEntry": {
+      "title": "LineDirectoryEntry",
+      "description": "Public availability status for a normalized international line number without any owner or secret fields.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "True when the line is currently reserved."
+        },
+        "ownerType": {
+          "type": "string",
+          "enum": ["google", "pin"],
+          "description": "Current reservation type."
+        },
+        "holdKind": {
+          "type": "string",
+          "enum": ["none", "trial_grace", "pending_payment", "replaced_hold"]
+        },
+        "holdUntilMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last status change."
+        }
+      },
+      "required": ["active", "ownerType", "updatedAt"]
+    },
+    "LinePublicMeta": {
+      "title": "LinePublicMeta",
+      "description": "Public call-routing metadata per number (no PII) for away voice greetings, DND reject-all status, golden tier, and admin ban status.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "isGolden": { "type": "boolean" },
+        "goldenExpiresAt": { "type": "string", "maxLength": 40 },
+        "banned": { "type": "boolean" },
+        "rejectAllCalls": { "type": "boolean" },
+        "awayGreetingMode": { "type": "string", "enum": ["none", "tts", "recorded"] },
+        "awayGreetingText": { "type": "string", "maxLength": 240 },
+        "awayGreetingAudio": { "type": "string", "maxLength": 220000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "updatedAt"]
+    },
+    "PinLookup": {
+      "title": "PinLookup",
+      "description": "Exact-hash lookup mapping sha256(number + pin4) to a random 128-bit PIN account ID.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "description": "Unguessable random PIN account identifier.",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "normalized": {
+          "type": "string",
+          "description": "Digits-only international virtual number.",
+          "minLength": 7,
+          "maxLength": 16,
+          "pattern": "^[0-9]{7,16}$"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this number-PIN mapping is active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["accountId", "normalized", "active", "createdAt", "updatedAt"]
+    },
+    "PinAccount": {
+      "title": "PinAccount",
+      "description": "4-digit PIN owned international line account storing number metadata, privacy/away greeting settings, golden membership, and verification hash.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "normalized": { "type": "string", "minLength": 7, "maxLength": 16, "pattern": "^[0-9]{7,16}$" },
+        "formatted": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "countryCode": { "type": "string", "minLength": 2, "maxLength": 6 },
+        "dialCode": { "type": "string", "minLength": 2, "maxLength": 6 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "avatarUrl": { "type": "string", "maxLength": 60000 },
+        "verifyHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "isGolden": { "type": "boolean" },
+        "goldenExpiresAt": { "type": "string", "maxLength": 40 },
+        "lineTier": { "type": "string", "enum": ["free_trial", "golden", "pending_payment"] },
+        "trialExpiresAtMs": { "type": "number" },
+        "graceUntilMs": { "type": "number" },
+        "pendingHoldExpiresAtMs": { "type": "number" },
+        "hasUsedFreeTrial": { "type": "boolean" },
+        "purged": { "type": "boolean" },
+        "pendingNormalized": { "type": "string", "maxLength": 16 },
+        "pendingFormatted": { "type": "string", "maxLength": 32 },
+        "pendingCountryCode": { "type": "string", "maxLength": 6 },
+        "pendingDialCode": { "type": "string", "maxLength": 6 },
+        "pendingHoldUntilMs": { "type": "number" },
+        "banned": { "type": "boolean" },
+        "rejectAllCalls": { "type": "boolean" },
+        "awayGreetingMode": { "type": "string", "enum": ["none", "tts", "recorded"] },
+        "awayGreetingText": { "type": "string", "maxLength": 240 },
+        "awayGreetingAudio": { "type": "string", "maxLength": 220000 },
+        "blockedNumbers": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountId",
+        "normalized",
+        "formatted",
+        "countryCode",
+        "dialCode",
+        "displayName",
+        "verifyHash",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated user account storing the permanently claimed international number, preferences, and golden status.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "normalized": { "type": "string", "minLength": 7, "maxLength": 16, "pattern": "^[0-9]{7,16}$" },
+        "formatted": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "countryCode": { "type": "string", "minLength": 2, "maxLength": 6 },
+        "dialCode": { "type": "string", "minLength": 2, "maxLength": 6 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "avatarUrl": { "type": "string", "maxLength": 60000 },
+        "isGolden": { "type": "boolean" },
+        "goldenExpiresAt": { "type": "string", "maxLength": 40 },
+        "lineTier": { "type": "string", "enum": ["free_trial", "golden", "pending_payment"] },
+        "trialExpiresAtMs": { "type": "number" },
+        "graceUntilMs": { "type": "number" },
+        "pendingHoldExpiresAtMs": { "type": "number" },
+        "hasUsedFreeTrial": { "type": "boolean" },
+        "purged": { "type": "boolean" },
+        "pendingNormalized": { "type": "string", "maxLength": 16 },
+        "pendingFormatted": { "type": "string", "maxLength": 32 },
+        "pendingCountryCode": { "type": "string", "maxLength": 6 },
+        "pendingDialCode": { "type": "string", "maxLength": 6 },
+        "pendingHoldUntilMs": { "type": "number" },
+        "banned": { "type": "boolean" },
+        "rejectAllCalls": { "type": "boolean" },
+        "awayGreetingMode": { "type": "string", "enum": ["none", "tts", "recorded"] },
+        "awayGreetingText": { "type": "string", "maxLength": 240 },
+        "awayGreetingAudio": { "type": "string", "maxLength": 220000 },
+        "blockedNumbers": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "normalized", "formatted", "countryCode", "dialCode", "displayName", "createdAt", "updatedAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Immutable call history record saved under the user's or PIN account's callHistory subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "direction": { "type": "string", "enum": ["outgoing", "incoming"] },
+        "peerNormalized": { "type": "string", "minLength": 6, "maxLength": 16 },
+        "peerFormatted": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "peerName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "peerCountryCode": { "type": "string", "minLength": 0, "maxLength": 8 },
+        "status": { "type": "string", "enum": ["answered", "missed", "declined", "unavailable"] },
+        "durationSeconds": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "direction", "peerNormalized", "peerFormatted", "peerName", "peerCountryCode", "status", "durationSeconds", "createdAt"]
+    },
+    "SavedContact": {
+      "title": "SavedContact",
+      "description": "A saved phone number, favorite flag, and optional block flag stored in the user's or PIN account's contacts subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "normalized": { "type": "string", "minLength": 6, "maxLength": 16, "pattern": "^[0-9]{6,16}$" },
+        "formatted": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "countryCode": { "type": "string", "minLength": 0, "maxLength": 8 },
+        "isFavorite": { "type": "boolean" },
+        "isBlocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "normalized", "formatted", "name", "countryCode", "isFavorite", "createdAt", "updatedAt"]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "Private 1-on-1 chat or voicemail message persisted strictly inside the owner's own subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "peerNormalized": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "peerName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "peerFormatted": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderNormalized": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "kind": { "type": "string", "enum": ["text", "image", "audio", "link", "voicemail"] },
+        "text": { "type": "string", "maxLength": 1000 },
+        "mediaDataUrl": { "type": "string", "maxLength": 240000 },
+        "audioDurationSec": { "type": "number" },
+        "linkUrl": { "type": "string", "maxLength": 300 },
+        "replyId": { "type": "string", "maxLength": 64 },
+        "replySenderName": { "type": "string", "maxLength": 48 },
+        "replyPreview": { "type": "string", "maxLength": 120 },
+        "reactionsMap": { "type": "object" },
+        "deletedForAll": { "type": "boolean" },
+        "deletedForSelf": { "type": "boolean" },
+        "isOutgoing": { "type": "boolean" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["ownerUid", "peerNormalized", "peerName", "peerFormatted", "senderNormalized", "senderName", "kind", "isOutgoing", "createdAtMs"]
+    },
+    "AppPaymentConfig": {
+      "title": "AppPaymentConfig",
+      "description": "Admin-managed payment details (InstaPay, E-Wallets, USDT, Bank Transfer) and Golden membership price.",
+      "type": "object",
+      "properties": {
+        "goldenPriceUsd": { "type": "number" },
+        "instapay": { "type": "string", "maxLength": 160 },
+        "wallet": { "type": "string", "maxLength": 160 },
+        "usdt": { "type": "string", "maxLength": 160 },
+        "bank": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["goldenPriceUsd", "instapay", "wallet", "usdt", "bank", "updatedAt"]
+    },
+    "GoldenUpgradeRequest": {
+      "title": "GoldenUpgradeRequest",
+      "description": "Golden VIP membership ($10/year) payment submission and admin approval state.",
+      "type": "object",
+      "properties": {
+        "normalized": { "type": "string", "minLength": 7, "maxLength": 16, "pattern": "^[0-9]{7,16}$" },
+        "formatted": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "accountType": { "type": "string", "enum": ["google", "pin"] },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "paymentMethod": { "type": "string", "enum": ["instapay", "wallet", "usdt", "bank"] },
+        "paymentRef": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "amountUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "replacesNormalized": { "type": "string", "maxLength": 16 },
+        "pendingCountryCode": { "type": "string", "maxLength": 6 },
+        "pendingDialCode": { "type": "string", "maxLength": 6 },
+        "pendingPinLookupProof": { "type": "string", "maxLength": 64 },
+        "pendingPinLockProof": { "type": "string", "maxLength": 64 },
+        "pendingPinVerifyHash": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["normalized", "formatted", "displayName", "accountType", "accountId", "paymentMethod", "paymentRef", "amountUsd", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/lineLocks/{normalized}": {
+      "schema": { "$ref": "#/entities/LineLock" },
+      "description": "Global unique number reservation locks."
+    },
+    "/lineDirectory/{normalized}": {
+      "schema": { "$ref": "#/entities/LineDirectoryEntry" },
+      "description": "Public availability indicator per number."
+    },
+    "/linePublicMeta/{normalized}": {
+      "schema": { "$ref": "#/entities/LinePublicMeta" },
+      "description": "Public non-PII away voice greeting and routing status per line."
+    },
+    "/pinLookup/{lookupProof}": {
+      "schema": { "$ref": "#/entities/PinLookup" },
+      "description": "Hash lookup from (number + 4-digit PIN) to PIN account."
+    },
+    "/pinAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/PinAccount" },
+      "description": "4-digit PIN account profiles."
+    },
+    "/pinAccounts/{accountId}/callHistory/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "Per-PIN-account call history records."
+    },
+    "/pinAccounts/{accountId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/SavedContact" },
+      "description": "Per-PIN-account saved contacts and favorites."
+    },
+    "/pinAccounts/{accountId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "Per-PIN-account private chat and voicemail history."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Google-authenticated user accounts."
+    },
+    "/users/{userId}/callHistory/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "Per-Google-user call history records."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/SavedContact" },
+      "description": "Per-Google-user saved contacts and favorites."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "Per-Google-user private chat and voicemail history."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppPaymentConfig" },
+      "description": "Application-wide payment configuration editable by admin."
+    },
+    "/goldenRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/GoldenUpgradeRequest" },
+      "description": "Golden VIP membership payment submissions."
+    }
+  }
+}

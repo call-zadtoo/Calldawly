@@ -1,14 +1,12 @@
-import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Volume2 } from 'lucide-react';
+import { Lock, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Volume2 } from 'lucide-react';
 import {
   ECHO_TEST_FORMATTED,
   ECHO_TEST_NUMBER,
-  getCountryByCode,
 } from '../data/countries.ts';
-import type { CallHistoryEntry, DirectoryEntry } from '../types.ts';
+import type { CallHistoryEntry } from '../types.ts';
 
 interface DirectoryAndHistoryPanelProps {
-  myNormalized?: string;
-  directory: DirectoryEntry[];
+  liveOnlineCount: number;
   history: CallHistoryEntry[];
   onCallNumber: (normalized: string) => void;
 }
@@ -20,16 +18,13 @@ function formatDuration(seconds: number): string {
 }
 
 export function DirectoryAndHistoryPanel({
-  myNormalized,
-  directory,
+  liveOnlineCount,
   history,
   onCallNumber,
 }: DirectoryAndHistoryPanelProps) {
-  const others = directory.filter((d) => d.normalized !== myNormalized);
-
   return (
     <div className="grid md:grid-cols-2 gap-6">
-      {/* Online Directory */}
+      {/* Privacy-Protected Network & Audio Echo Test */}
       <section
         id="directory"
         className="bg-white border border-slate-200 rounded-2xl p-6"
@@ -37,24 +32,25 @@ export function DirectoryAndHistoryPanel({
         <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              المتصلون على الشبكة الآن
+              الشبكة واختبار جودة الصوت
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              اضغط للاتصال المباشر بأي خط متاح
+              خصوصية تامة: لا تظهر أرقام أو مراسلات الأعضاء للآخرين
             </p>
           </div>
-          <span className="font-mono-num text-xs font-semibold text-emerald-700">
-            {others.length} متاح
+          <span className="inline-flex items-center gap-1.5 font-mono-num text-xs font-semibold text-emerald-700">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>{liveOnlineCount} متصل الآن</span>
           </span>
         </div>
 
-        <div className="mt-4 space-y-2.5">
+        <div className="mt-4 space-y-3">
           {/* Audio Echo Check Utility */}
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <Volume2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span className="truncate">مركز اختبار الصوت الدولي</span>
+                <span className="truncate">مركز اختبار الصوت الدولي HD</span>
               </div>
               <div dir="ltr" className="font-mono-num text-xs text-slate-500 mt-0.5 text-left">
                 {ECHO_TEST_FORMATTED}
@@ -70,43 +66,12 @@ export function DirectoryAndHistoryPanel({
             </button>
           </div>
 
-          {others.length === 0 ? (
-            <div className="py-6 text-center text-xs text-slate-500 leading-relaxed">
-              لا توجد خطوط أخرى متصلة حالياً. افتح نافذة ثانية لاختبار مكالمة بين رقمين، أو شارك رقمك مع صديق.
-            </div>
-          ) : (
-            others.map((entry) => {
-              const country = getCountryByCode(entry.countryCode);
-              return (
-                <div
-                  key={entry.normalized}
-                  className="p-3.5 rounded-xl border border-slate-200 hover:border-slate-300 flex items-center justify-between gap-3 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      {country && <span className="shrink-0">{country.flag}</span>}
-                      <span className="truncate">{entry.displayName}</span>
-                    </div>
-                    <div
-                      dir="ltr"
-                      className="font-mono-num text-xs text-slate-500 mt-0.5 text-left"
-                    >
-                      {entry.formatted}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onCallNumber(entry.normalized)}
-                    className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
-                  >
-                    <Phone className="w-3.5 h-3.5" />
-                    <span>اتصال</span>
-                  </button>
-                </div>
-              );
-            })
-          )}
+          <div className="p-4 rounded-xl bg-slate-50/60 border border-slate-200/60 flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
+            <Lock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span>
+              للحفاظ على سرية الأعضاء، جميع المكالمات والمراسلات محمية ومعزولة ولا يُعرض دليلك أو رقمك للعامة. يمكنك التواصل مع أي رقم تعرفه أو عبر رابط الاتصال المباشر.
+            </span>
+          </div>
         </div>
       </section>
 
@@ -119,7 +84,7 @@ export function DirectoryAndHistoryPanel({
           <div>
             <h3 className="text-base font-bold text-slate-900">سجل المكالمات</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              المكالمات الصادرة والواردة خلال جلستك
+              المكالمات الصادرة والواردة الخاصة بحسابك فقط
             </p>
           </div>
           <span className="font-mono-num text-xs text-slate-500">
