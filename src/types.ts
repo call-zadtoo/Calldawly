@@ -12,7 +12,16 @@ export interface CountryInfo {
 
 export type VipTier = 'royal' | 'sequential' | 'mirror' | 'custom';
 export type LineTier = 'free_trial' | 'golden' | 'pending_payment';
-export type HoldKind = 'none' | 'trial_grace' | 'pending_payment' | 'replaced_hold';
+export type HoldKind = 'none' | 'trial_grace' | 'pending_payment' | 'replaced_hold' | 'golden_bonus';
+
+export interface ExtraLineRecord {
+  normalized: string;
+  formatted: string;
+  countryCode: string;
+  dialCode: string;
+  createdAtMs: number;
+  verifyHash?: string;
+}
 
 export interface GoldenAnalysis {
   isGolden: boolean;
@@ -69,6 +78,7 @@ export interface UserLineAccount {
   rejectAllCalls?: boolean;
   awayGreeting?: AwayGreetingConfig;
   blockedNumbers?: string[];
+  extraLines?: ExtraLineRecord[];
   createdAt: string;
 }
 
@@ -108,6 +118,8 @@ export interface ActiveCallInfo {
   peerFormatted: string;
   peerName: string;
   peerCountryCode: string;
+  calledNormalized?: string;
+  calledFormatted?: string;
   isEchoTest?: boolean;
   startedAt?: number;
   endReason?: string;
@@ -224,5 +236,6 @@ export interface AdminMemberRecord {
   pendingFormatted?: string;
   banned: boolean;
   active: boolean;
+  extraLines?: ExtraLineRecord[];
   createdAtMs: number;
 }

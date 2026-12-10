@@ -30,6 +30,7 @@ interface FirebaseConfigFile {
 
 interface TicketSessionMeta {
   normalized: string;
+  extraNormalized?: string[];
   formatted: string;
   countryCode: string;
   dialCode: string;
@@ -43,6 +44,7 @@ interface TicketSessionMeta {
 interface OnlineClient {
   ws: WebSocket;
   normalized: string;
+  extraNormalized: string[];
   formatted: string;
   countryCode: string;
   dialCode: string;
@@ -54,6 +56,7 @@ interface OnlineClient {
   blockedNumbers: Set<string>;
   inCallWith: string | null;
   callId: string | null;
+  activeAliasForCall: string | null;
 }
 
 interface QueuedRelayEvent {
@@ -279,14 +282,74 @@ async function fetchLineDirectoryStatus(
   }
 }
 
+interface ServerExtraLineRecord {
+  normalized: string;
+  formatted: string;
+  countryCode: string;
+  dialCode: string;
+  createdAtMs: number;
+  verifyHash?: string;
+}
+
+function isGoldenStillActive(isGolden?: boolean, goldenExpiresAt?: string): boolean {
+  if (!isGolden) return false;
+  const trimmed = (goldenExpiresAt || '').trim();
+  if (!trimmed) return true;
+  const expiryMs = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? Date.parse(`${trimmed}T23:59:59.999Z`)
+    : Date.parse(trimmed);
+  return !Number.isFinite(expiryMs) || Date.now() <= expiryMs;
+}
+
+interface FirestoreExtraLineArrayField {
+  arrayValue?: {
+    values?: Array<{
+      mapValue?: {
+        fields?: {
+          normalized?: { stringValue?: string };
+          formatted?: { stringValue?: string };
+          countryCode?: { stringValue?: string };
+          dialCode?: { stringValue?: string };
+          createdAtMs?: { integerValue?: string };
+          verifyHash?: { stringValue?: string };
+        };
+      };
+    }>;
+  };
+}
+
+function parseExtraLinesFromFirestore(
+  field?: FirestoreExtraLineArrayField
+): ServerExtraLineRecord[] {
+  const values = field?.arrayValue?.values || [];
+  const result: ServerExtraLineRecord[] = [];
+  for (const item of values) {
+    const mf = item.mapValue?.fields;
+    const norm = normalizePhoneDigits(mf?.normalized?.stringValue || '');
+    if (!norm || result.some((r) => r.normalized === norm)) continue;
+    const vh = mf?.verifyHash?.stringValue;
+    result.push({
+      normalized: norm,
+      formatted: (mf?.formatted?.stringValue || formatInternationalNumber(norm)).slice(0, 32),
+      countryCode: (mf?.countryCode?.stringValue || 'PS').slice(0, 6),
+      dialCode: (mf?.dialCode?.stringValue || '+970').slice(0, 6),
+      createdAtMs: Number(mf?.createdAtMs?.integerValue || '0'),
+      verifyHash: vh && /^[a-f0-9]{64}$/.test(vh) ? vh : undefined,
+    });
+  }
+  return result.slice(0, 3);
+}
+
 interface GoogleUserLifecycle {
   isGolden: boolean;
+  goldenExpiresAt?: string;
   lineTier?: LineTier;
   trialExpiresAtMs: number;
   graceUntilMs: number;
   pendingHoldExpiresAtMs: number;
   purged: boolean;
   banned: boolean;
+  extraLines: ServerExtraLineRecord[];
 }
 
 async function fetchGoogleUserLifecycle(
@@ -305,12 +368,14 @@ async function fetchGoogleUserLifecycle(
     const data = (await resp.json()) as {
       fields?: {
         isGolden?: { booleanValue?: boolean };
+        goldenExpiresAt?: { stringValue?: string };
         lineTier?: { stringValue?: string };
         trialExpiresAtMs?: { integerValue?: string };
         graceUntilMs?: { integerValue?: string };
         pendingHoldExpiresAtMs?: { integerValue?: string };
         purged?: { booleanValue?: boolean };
         banned?: { booleanValue?: boolean };
+        extraLines?: FirestoreExtraLineArrayField;
       };
     };
     const f = data.fields;
@@ -322,12 +387,14 @@ async function fetchGoogleUserLifecycle(
         : undefined;
     return {
       isGolden: Boolean(f.isGolden?.booleanValue),
+      goldenExpiresAt: f.goldenExpiresAt?.stringValue || undefined,
       lineTier,
       trialExpiresAtMs: Number(f.trialExpiresAtMs?.integerValue || '0'),
       graceUntilMs: Number(f.graceUntilMs?.integerValue || '0'),
       pendingHoldExpiresAtMs: Number(f.pendingHoldExpiresAtMs?.integerValue || '0'),
       purged: Boolean(f.purged?.booleanValue),
       banned: Boolean(f.banned?.booleanValue),
+      extraLines: parseExtraLinesFromFirestore(f.extraLines),
     };
   } catch {
     return null;
@@ -352,7 +419,7 @@ function checkPinTicketRateLimit(ip: string): boolean {
 
 async function verifyPinAccountInFirestore(
   accountId: string,
-  normalized: string,
+  enteredNormalized: string,
   lockProof: string
 ): Promise<{
   accountId: string;
@@ -379,6 +446,7 @@ async function verifyPinAccountInFirestore(
   rejectAllCalls: boolean;
   awayGreeting: AwayGreetingConfig;
   blockedNumbers: string[];
+  extraLines: ServerExtraLineRecord[];
   createdAt?: string;
 } | null> {
   if (!/^pin_[a-f0-9]{32}$/.test(accountId) || !/^[a-f0-9]{64}$/.test(lockProof)) {
@@ -422,6 +490,7 @@ async function verifyPinAccountInFirestore(
       awayGreetingText?: { stringValue?: string };
       awayGreetingAudio?: { stringValue?: string };
       blockedNumbers?: { arrayValue?: { values?: { stringValue?: string }[] } };
+      extraLines?: FirestoreExtraLineArrayField;
       createdAt?: { timestampValue?: string };
     };
   };
@@ -430,11 +499,22 @@ async function verifyPinAccountInFirestore(
   if (!fields || fields.active?.booleanValue !== true) {
     return null;
   }
-  if (fields.normalized?.stringValue !== normalized) {
-    return null;
+
+  const primaryNormalized = normalizePhoneDigits(fields.normalized?.stringValue || '');
+  const extraLines = parseExtraLinesFromFirestore(fields.extraLines);
+
+  let targetVerifyHash = '';
+  if (primaryNormalized && primaryNormalized === enteredNormalized) {
+    targetVerifyHash = fields.verifyHash?.stringValue || '';
+  } else {
+    const matchedBonus = extraLines.find((e) => e.normalized === enteredNormalized);
+    if (!matchedBonus) {
+      return null;
+    }
+    targetVerifyHash = matchedBonus.verifyHash || '';
   }
-  const storedVerifyHash = fields.verifyHash?.stringValue || '';
-  if (!/^[a-f0-9]{64}$/.test(storedVerifyHash)) {
+
+  if (!/^[a-f0-9]{64}$/.test(targetVerifyHash)) {
     return null;
   }
 
@@ -443,7 +523,7 @@ async function verifyPinAccountInFirestore(
     .update(`raneen-verify-v1:${lockProof}`)
     .digest('hex');
 
-  const a = Buffer.from(storedVerifyHash, 'utf8');
+  const a = Buffer.from(targetVerifyHash, 'utf8');
   const b = Buffer.from(computedVerifyHash, 'utf8');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     return null;
@@ -469,8 +549,8 @@ async function verifyPinAccountInFirestore(
 
   return {
     accountId,
-    normalized,
-    formatted: (fields.formatted?.stringValue || `+${normalized}`).slice(0, 32),
+    normalized: primaryNormalized,
+    formatted: (fields.formatted?.stringValue || `+${primaryNormalized}`).slice(0, 32),
     countryCode: (fields.countryCode?.stringValue || 'PS').slice(0, 6),
     dialCode: (fields.dialCode?.stringValue || '+970').slice(0, 6),
     displayName: (fields.displayName?.stringValue || 'مستخدم ZADTOO').slice(0, 32),
@@ -496,6 +576,7 @@ async function verifyPinAccountInFirestore(
       audioDataUrl: fields.awayGreetingAudio?.stringValue || undefined,
     },
     blockedNumbers,
+    extraLines,
     createdAt: fields.createdAt?.timestampValue || new Date().toISOString(),
   };
 }
@@ -622,7 +703,33 @@ function sanitizeMediaDataUrl(raw: unknown): string | undefined {
 }
 
 const onlineClients = new Map<string, OnlineClient>();
+const lineAliases = new Map<string, string>();
 const pendingRelayInbox = new Map<string, QueuedRelayEvent[]>();
+
+function resolveOnlineClient(target: string): OnlineClient | undefined {
+  const direct = onlineClients.get(target);
+  if (direct) return direct;
+  const primary = lineAliases.get(target);
+  return primary ? onlineClients.get(primary) : undefined;
+}
+
+function registerClientAliases(client: OnlineClient): void {
+  lineAliases.set(client.normalized, client.normalized);
+  for (const extra of client.extraNormalized) {
+    lineAliases.set(extra, client.normalized);
+  }
+}
+
+function unregisterClientAliases(client: OnlineClient): void {
+  if (lineAliases.get(client.normalized) === client.normalized) {
+    lineAliases.delete(client.normalized);
+  }
+  for (const extra of client.extraNormalized) {
+    if (lineAliases.get(extra) === client.normalized) {
+      lineAliases.delete(extra);
+    }
+  }
+}
 
 function queueForOfflinePeer(peerNormalized: string, id: string, payloadObj: Record<string, unknown>): void {
   const list = pendingRelayInbox.get(peerNormalized) || [];
@@ -681,7 +788,7 @@ async function startServer(): Promise<void> {
   app.get('/api/numbers/available', async (req, res) => {
     const countryParam = typeof req.query.country === 'string' ? req.query.country : 'PS';
     const country = getCountryByCode(countryParam) || COUNTRIES[0];
-    const taken = new Set(onlineClients.keys());
+    const taken = new Set([...onlineClients.keys(), ...lineAliases.keys()]);
     taken.add(ECHO_TEST_NUMBER);
     const { standardNumbers, royalNumbers } = generateSplitNumbersForCountry(country, taken, 9);
 
@@ -742,11 +849,18 @@ async function startServer(): Promise<void> {
           : ''
       );
       if (target) {
-        const active = onlineClients.get(target);
-        if (active && active.ws.readyState === WebSocket.OPEN) {
-          active.ws.close(4003, 'Line suspended by administrator');
+        const active = resolveOnlineClient(target);
+        if (active) {
+          if (active.ws.readyState === WebSocket.OPEN) {
+            active.ws.close(4003, 'Line suspended by administrator');
+          }
+          unregisterClientAliases(active);
+          onlineClients.delete(active.normalized);
+          pendingRelayInbox.delete(active.normalized);
+          for (const extra of active.extraNormalized) {
+            pendingRelayInbox.delete(extra);
+          }
         }
-        onlineClients.delete(target);
         pendingRelayInbox.delete(target);
       }
       res.json({ ok: true });
@@ -809,7 +923,10 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const isGolden = Boolean(meta?.isGolden || lifecycle?.isGolden);
+      const isGolden = isGoldenStillActive(
+        Boolean(meta?.isGolden || lifecycle?.isGolden),
+        lifecycle?.goldenExpiresAt
+      );
       const now = Date.now();
       if (lifecycle) {
         if (lifecycle.purged) {
@@ -826,8 +943,13 @@ async function startServer(): Promise<void> {
         }
       }
 
+      const extraNormalized = isGolden
+        ? (lifecycle?.extraLines || []).map((e) => e.normalized).filter((n) => n && n !== normalized)
+        : [];
+
       const wsTicket = createSignedWsTicket({
         normalized,
+        extraNormalized,
         formatted,
         countryCode,
         dialCode,
@@ -882,9 +1004,10 @@ async function startServer(): Promise<void> {
         return;
       }
       const now = Date.now();
-      const isPendingPayment = !verified.isGolden && verified.lineTier === 'pending_payment';
+      const isGoldenActive = isGoldenStillActive(verified.isGolden, verified.goldenExpiresAt);
+      const isPendingPayment = !isGoldenActive && verified.lineTier === 'pending_payment';
       const isTrialExpired =
-        !verified.isGolden &&
+        !isGoldenActive &&
         verified.trialExpiresAtMs > 0 &&
         now > verified.trialExpiresAtMs;
       if (isPendingPayment || isTrialExpired) {
@@ -896,20 +1019,27 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const extraNormalized = isGoldenActive
+        ? verified.extraLines.map((e) => e.normalized).filter((n) => n && n !== verified.normalized)
+        : [];
+
       const wsTicket = createSignedWsTicket({
-        normalized,
+        normalized: verified.normalized,
+        extraNormalized,
         formatted: verified.formatted,
         countryCode: verified.countryCode,
         dialCode: verified.dialCode,
         displayName: verified.displayName,
         uid: accountId,
-        isGolden: verified.isGolden,
+        isGolden: isGoldenActive,
       });
+
+      const cleanExtraLines = verified.extraLines.map(({ verifyHash: _vh, ...rest }) => rest);
 
       res.json({
         wsTicket,
         account: {
-          normalized,
+          normalized: verified.normalized,
           formatted: verified.formatted,
           countryCode: verified.countryCode,
           dialCode: verified.dialCode,
@@ -933,6 +1063,7 @@ async function startServer(): Promise<void> {
           rejectAllCalls: verified.rejectAllCalls,
           awayGreeting: verified.awayGreeting,
           blockedNumbers: verified.blockedNumbers,
+          extraLines: cleanExtraLines,
           createdAt: verified.createdAt,
         },
       });
@@ -993,7 +1124,8 @@ async function startServer(): Promise<void> {
           res.status(403).json({ error: 'تم شطب هذا الرقم لانتهاء مهلة الـ 30 يوماً ولم يعد مرتبطاً بالحساب.' });
           return;
         }
-        const isPendingPayment = !verified.isGolden && verified.lineTier === 'pending_payment';
+        const isGoldenActive = isGoldenStillActive(verified.isGolden, verified.goldenExpiresAt);
+        const isPendingPayment = !isGoldenActive && verified.lineTier === 'pending_payment';
         const isPendingExpired =
           isPendingPayment &&
           verified.pendingHoldExpiresAtMs > 0 &&
@@ -1005,7 +1137,7 @@ async function startServer(): Promise<void> {
           return;
         }
         const isGraceExpired =
-          !verified.isGolden &&
+          !isGoldenActive &&
           verified.graceUntilMs > 0 &&
           now > verified.graceUntilMs;
         if (isGraceExpired) {
@@ -1016,22 +1148,29 @@ async function startServer(): Promise<void> {
         }
 
         const isTrialExpired =
-          !verified.isGolden &&
+          !isGoldenActive &&
           verified.trialExpiresAtMs > 0 &&
           now > verified.trialExpiresAtMs;
         const canActivateWs = !isPendingPayment && !isTrialExpired;
 
+        const extraNormalized = isGoldenActive
+          ? verified.extraLines.map((e) => e.normalized).filter((n) => n && n !== verified.normalized)
+          : [];
+
         const wsTicket = canActivateWs
           ? createSignedWsTicket({
-              normalized,
+              normalized: verified.normalized,
+              extraNormalized,
               formatted: verified.formatted,
               countryCode: verified.countryCode,
               dialCode: verified.dialCode,
               displayName: verified.displayName,
               uid: verified.accountId,
-              isGolden: verified.isGolden,
+              isGolden: isGoldenActive,
             })
           : null;
+
+        const cleanExtraLines = verified.extraLines.map(({ verifyHash: _vh, ...rest }) => rest);
 
         res.json({
           wsTicket,
@@ -1041,7 +1180,7 @@ async function startServer(): Promise<void> {
             lockProof,
           },
           account: {
-            normalized,
+            normalized: verified.normalized,
             formatted: verified.formatted,
             countryCode: verified.countryCode,
             dialCode: verified.dialCode,
@@ -1065,6 +1204,7 @@ async function startServer(): Promise<void> {
             rejectAllCalls: verified.rejectAllCalls,
             awayGreeting: verified.awayGreeting,
             blockedNumbers: verified.blockedNumbers,
+            extraLines: cleanExtraLines,
             createdAt: verified.createdAt,
           },
         });
@@ -1086,7 +1226,7 @@ async function startServer(): Promise<void> {
     const country =
       getCountryByCode(typeof body.countryCode === 'string' ? body.countryCode : 'PS') ||
       COUNTRIES[0];
-    const taken = new Set(onlineClients.keys());
+    const taken = new Set([...onlineClients.keys(), ...lineAliases.keys()]);
     taken.add(ECHO_TEST_NUMBER);
     const [vip] = generateVipNumbersForCountry(country, taken, 1);
     if (!vip) {
@@ -1175,29 +1315,35 @@ async function startServer(): Promise<void> {
 
   wss.on('connection', (ws: WebSocket, session: TicketSessionMeta) => {
     const { normalized } = session;
+    const extraNormalized = Array.isArray(session.extraNormalized)
+      ? session.extraNormalized.filter((n) => typeof n === 'string' && n && n !== normalized)
+      : [];
     const previous = onlineClients.get(normalized);
     if (previous) {
       if (previous.inCallWith) {
-        const peer = onlineClients.get(previous.inCallWith);
+        const peer = resolveOnlineClient(previous.inCallWith);
         if (peer && peer.ws.readyState === WebSocket.OPEN) {
           peer.ws.send(
             JSON.stringify({
               type: 'call:ended',
-              from: normalized,
+              from: previous.activeAliasForCall || normalized,
               callId: previous.callId,
               reason: 'reconnected',
             })
           );
           peer.inCallWith = null;
           peer.callId = null;
+          peer.activeAliasForCall = null;
         }
       }
+      unregisterClientAliases(previous);
       previous.ws.close(4002, 'Connected from another session');
     }
 
     const client: OnlineClient = {
       ws,
       normalized: session.normalized,
+      extraNormalized,
       formatted: session.formatted,
       countryCode: session.countryCode,
       dialCode: session.dialCode,
@@ -1209,8 +1355,10 @@ async function startServer(): Promise<void> {
       blockedNumbers: new Set<string>(),
       inCallWith: null,
       callId: null,
+      activeAliasForCall: null,
     };
     onlineClients.set(normalized, client);
+    registerClientAliases(client);
 
     ws.send(
       JSON.stringify({
@@ -1220,15 +1368,17 @@ async function startServer(): Promise<void> {
       })
     );
 
-    // Flush any queued private messages or voicemails addressed strictly to this line
-    const queued = pendingRelayInbox.get(normalized);
-    if (queued && queued.length > 0) {
-      for (const item of queued) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(item.payload);
+    // Flush any queued private messages or voicemails addressed to primary OR any Golden bonus line
+    for (const inboxKey of [normalized, ...extraNormalized]) {
+      const queued = pendingRelayInbox.get(inboxKey);
+      if (queued && queued.length > 0) {
+        for (const item of queued) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(item.payload);
+          }
         }
+        pendingRelayInbox.delete(inboxKey);
       }
-      pendingRelayInbox.delete(normalized);
     }
 
     if (!client.isCallerOnly) {
@@ -1273,11 +1423,12 @@ async function startServer(): Promise<void> {
         : normalizePhoneDigits(rawTo);
       if (!to) return;
 
-      const targetClient = onlineClients.get(to);
+      const targetClient = resolveOnlineClient(to);
+      const isSelfTarget = to === normalized || client.extraNormalized.includes(to);
 
       // ========== 1-on-1 WHATSAPP-STYLE PRIVATE CHAT & VOICEMAILS ==========
       if (type === 'chat:send' || type === 'voicemail:send') {
-        if (to === normalized) return;
+        if (isSelfTarget) return;
         const messageId =
           typeof msg.messageId === 'string'
             ? msg.messageId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
@@ -1328,6 +1479,8 @@ async function startServer(): Promise<void> {
 
         const outboundPayload = {
           type: 'chat:receive',
+          calledNormalized: to,
+          calledFormatted: formatInternationalNumber(to),
           message: {
             id: messageId,
             peerNormalized: client.normalized,
@@ -1427,7 +1580,7 @@ async function startServer(): Promise<void> {
       if (!callId) return;
 
       if (type === 'call:offer') {
-        if (to === normalized || to.startsWith('caller-')) {
+        if (isSelfTarget || to.startsWith('caller-')) {
           ws.send(
             JSON.stringify({
               type: 'call:error',
@@ -1545,8 +1698,10 @@ async function startServer(): Promise<void> {
 
         client.inCallWith = to;
         client.callId = callId;
+        client.activeAliasForCall = null;
         targetClient.inCallWith = normalized;
         targetClient.callId = callId;
+        targetClient.activeAliasForCall = to;
 
         targetClient.ws.send(
           JSON.stringify({
@@ -1555,6 +1710,8 @@ async function startServer(): Promise<void> {
             fromFormatted: client.formatted,
             fromName: client.displayName,
             fromCountryCode: client.countryCode,
+            toNumber: to,
+            toFormatted: formatInternationalNumber(to),
             callId,
             sdp: msg.sdp,
           })
@@ -1566,12 +1723,17 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const responseFrom =
+        client.callId === callId && client.activeAliasForCall
+          ? client.activeAliasForCall
+          : normalized;
+
       if (type === 'call:answer') {
         if (targetClient.callId !== callId) return;
         targetClient.ws.send(
           JSON.stringify({
             type: 'call:answered',
-            from: normalized,
+            from: responseFrom,
             callId,
             sdp: msg.sdp,
           })
@@ -1580,7 +1742,7 @@ async function startServer(): Promise<void> {
         targetClient.ws.send(
           JSON.stringify({
             type: 'call:ice',
-            from: normalized,
+            from: responseFrom,
             callId,
             candidate: msg.candidate,
           })
@@ -1589,19 +1751,24 @@ async function startServer(): Promise<void> {
         if (client.callId === callId) {
           client.inCallWith = null;
           client.callId = null;
+          client.activeAliasForCall = null;
         }
         if (targetClient.callId === callId) {
           targetClient.inCallWith = null;
           targetClient.callId = null;
+          targetClient.activeAliasForCall = null;
         }
         const reason = typeof msg.reason === 'string' ? msg.reason : 'declined';
         targetClient.ws.send(
           JSON.stringify({
             type: 'call:rejected',
-            from: normalized,
+            from: responseFrom,
             callId,
             reason,
-            peerFormatted: client.formatted,
+            peerFormatted:
+              responseFrom !== normalized
+                ? formatInternationalNumber(responseFrom)
+                : client.formatted,
             peerName: client.displayName,
             peerCountryCode: client.countryCode,
             awayGreeting: client.awayGreeting,
@@ -1611,15 +1778,17 @@ async function startServer(): Promise<void> {
         if (client.callId === callId) {
           client.inCallWith = null;
           client.callId = null;
+          client.activeAliasForCall = null;
         }
         if (targetClient.callId === callId) {
           targetClient.inCallWith = null;
           targetClient.callId = null;
+          targetClient.activeAliasForCall = null;
         }
         targetClient.ws.send(
           JSON.stringify({
             type: 'call:ended',
-            from: normalized,
+            from: responseFrom,
             callId,
             reason: 'hangup',
           })
@@ -1630,7 +1799,7 @@ async function startServer(): Promise<void> {
           targetClient.ws.send(
             JSON.stringify({
               type: 'call:dtmf',
-              from: normalized,
+              from: responseFrom,
               callId,
               digit,
             })
@@ -1643,15 +1812,16 @@ async function startServer(): Promise<void> {
       const current = onlineClients.get(normalized);
       if (current && current.ws === ws) {
         if (current.inCallWith) {
-          const peer = onlineClients.get(current.inCallWith);
+          const peer = resolveOnlineClient(current.inCallWith);
           if (peer && peer.callId === current.callId) {
             peer.inCallWith = null;
             peer.callId = null;
+            peer.activeAliasForCall = null;
             if (peer.ws.readyState === WebSocket.OPEN) {
               peer.ws.send(
                 JSON.stringify({
                   type: 'call:ended',
-                  from: normalized,
+                  from: current.activeAliasForCall || normalized,
                   callId: current.callId,
                   reason: 'peer_disconnected',
                 })
@@ -1659,6 +1829,7 @@ async function startServer(): Promise<void> {
             }
           }
         }
+        unregisterClientAliases(current);
         onlineClients.delete(normalized);
         broadcastOnlineCount();
       }

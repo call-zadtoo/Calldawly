@@ -21,6 +21,7 @@ export default function App() {
   const [isStandalonePwa, setIsStandalonePwa] = useState(false);
   const [mobileView, setMobileView] = useState<'phone' | 'reserve'>('phone');
   const [isEditingNumber, setIsEditingNumber] = useState(false);
+  const [numberSetupMode, setNumberSetupMode] = useState<'normal' | 'golden_bonus'>('normal');
 
   // Golden Checkout & Admin Modals
   const [goldenTarget, setGoldenTarget] = useState<{
@@ -78,6 +79,7 @@ export default function App() {
     signOutAccount,
     claimPermanentLine,
     claimPermanentLineWithPin,
+    claimGoldenBonusLine,
     restoreLineWithPin,
     updateAccountProfile,
     updatePrivacyAndGreeting,
@@ -117,11 +119,24 @@ export default function App() {
   };
 
   const handleOpenReserve = () => {
+    setNumberSetupMode('normal');
     setMobileView('reserve');
     const el = document.getElementById('number-setup-section');
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  };
+
+  const handleOpenAddGoldenBonus = () => {
+    setNumberSetupMode('golden_bonus');
+    setIsEditingNumber(true);
+    setMobileView('reserve');
+    window.setTimeout(() => {
+      const el = document.getElementById('number-setup-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
   };
 
   const phoneElement = (
@@ -164,6 +179,7 @@ export default function App() {
       onToggleSpeaker={toggleSpeaker}
       onSendDtmf={sendInCallDtmf}
       onOpenReserveNumber={handleOpenReserve}
+      onOpenAddGoldenBonus={handleOpenAddGoldenBonus}
       onSaveContact={saveContact}
       onToggleFavorite={toggleFavoriteContact}
       onDeleteContact={deleteContact}
@@ -208,7 +224,11 @@ export default function App() {
             setMobileView('phone');
             void startEchoTestCall();
           }}
-          onEditNumber={() => setIsEditingNumber(true)}
+          onEditNumber={() => {
+            setNumberSetupMode('normal');
+            setIsEditingNumber(true);
+          }}
+          onAddGoldenBonus={handleOpenAddGoldenBonus}
           onOpenGoldenCheckout={(target) =>
             setGoldenTarget(
               target || {
@@ -224,6 +244,7 @@ export default function App() {
           onSetOrRotatePin={setOrRotatePin}
           onReconnectNetwork={reconnectNetwork}
           onSignOut={async () => {
+            setNumberSetupMode('normal');
             setIsEditingNumber(false);
             await signOutAccount();
           }}
@@ -235,6 +256,12 @@ export default function App() {
           existingAccount={account}
           hasPriorLineAccount={hasPriorLineAccount}
           goldenPriceUsd={paymentConfig.goldenPriceUsd}
+          goldenBonusMode={numberSetupMode === 'golden_bonus'}
+          onClaimGoldenBonus={async (params) => {
+            await claimGoldenBonusLine(params);
+            setNumberSetupMode('normal');
+            setIsEditingNumber(false);
+          }}
           onOpenGoldenCheckout={(info) => setGoldenTarget(info)}
           onSignInGoogle={signInWithGoogle}
           onClaimPermanent={async (params) => {
@@ -256,7 +283,14 @@ export default function App() {
             setMobileView('phone');
           }}
           onCheckAvailability={checkNumberAvailability}
-          onCancelEdit={account ? () => setIsEditingNumber(false) : undefined}
+          onCancelEdit={
+            account
+              ? () => {
+                  setNumberSetupMode('normal');
+                  setIsEditingNumber(false);
+                }
+              : undefined
+          }
         />
       )}
 

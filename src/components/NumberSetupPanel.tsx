@@ -23,7 +23,7 @@ import {
   normalizePhoneDigits,
   normalizeSubscriberForCountry,
 } from '../data/countries.ts';
-import type { ClaimLineOutcome } from '../hooks/useWebRtcPhone.ts';
+import { isGoldenMembershipActive, type ClaimLineOutcome } from '../hooks/useWebRtcPhone.ts';
 import type { CountryInfo, UserLineAccount, VipNumberOption } from '../types.ts';
 import { isValidFourDigitPin } from '../utils/pinCrypto.ts';
 
@@ -33,6 +33,14 @@ interface NumberSetupPanelProps {
   existingAccount: UserLineAccount | null;
   hasPriorLineAccount?: boolean;
   goldenPriceUsd?: number;
+  goldenBonusMode?: boolean;
+  onClaimGoldenBonus?: (params: {
+    normalized: string;
+    formatted: string;
+    countryCode: string;
+    dialCode: string;
+    pin4?: string;
+  }) => Promise<void>;
   onOpenGoldenCheckout?: (params: {
     normalized: string;
     formatted: string;
@@ -72,6 +80,8 @@ export function NumberSetupPanel({
   existingAccount,
   hasPriorLineAccount = false,
   goldenPriceUsd = GOLDEN_ANNUAL_PRICE_USD,
+  goldenBonusMode = false,
+  onClaimGoldenBonus,
   onOpenGoldenCheckout,
   onSignInGoogle,
   onClaimPermanent,
@@ -123,6 +133,21 @@ export function NumberSetupPanel({
   const useGoogleOwnership = Boolean(
     firebaseUser && (!existingAccount || existingAccount.authMode === 'google')
   );
+
+  const isBonusReservation = Boolean(
+    goldenBonusMode &&
+      !isGuestTab &&
+      existingAccount &&
+      !existingAccount.isGuest &&
+      isGoldenMembershipActive(existingAccount) &&
+      onClaimGoldenBonus
+  );
+
+  const isGoldenLockedFromEdit = Boolean(
+    !isBonusReservation && !isGuestTab && existingAccount?.isGolden && !existingAccount.purged
+  );
+
+  const bonusSlotsLeft = Math.max(0, 3 - (existingAccount?.extraLines?.length || 0));
 
   const accountAlreadyHasLine = Boolean(
     hasPriorLineAccount || (existingAccount && !existingAccount.isGuest)
@@ -261,7 +286,9 @@ export function NumberSetupPanel({
         ? { isGolden: true, reasonLabel: customGoldenAnalysis.reasonLabel }
         : null;
 
-  const requiresPayment = Boolean(selectedGoldenInfo) || accountAlreadyHasLine;
+  const requiresPayment = isBonusReservation
+    ? false
+    : Boolean(selectedGoldenInfo) || accountAlreadyHasLine;
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -301,8 +328,16 @@ export function NumberSetupPanel({
       setError(customCheck.message || 'هذا الرقم غير متاح.');
       return;
     }
-    if (existingAccount && existingAccount.normalized === activeNormalized) {
-      setError('أنت تستخدم هذا الرقم بالفعل. اختر رقماً جديداً للتبديل إليه.');
+    if (
+      existingAccount &&
+      (existingAccount.normalized === activeNormalized ||
+        existingAccount.extraLines?.some((e) => e.normalized === activeNormalized))
+    ) {
+      setError('هذا الرقم محجوز بالفعل ضمن أرقام حسابك. اختر رقماً آخر.');
+      return;
+    }
+    if (isBonusReservation && bonusSlotsLeft <= 0) {
+      setError('وصلت للحد الأقصى (3 أرقام إضافية مجانية للعضوية الذهبية).');
       return;
     }
     if (numberTab !== 'custom') {
@@ -365,12 +400,28 @@ export function NumberSetupPanel({
     }
 
     if (!useGoogleOwnership && !isValidFourDigitPin(pinCode)) {
-      setError('أدخل 4 أرقام سرية لتثبيت ملكية الرقم باسمك.');
+      setError(
+        isBonusReservation
+          ? 'أدخل الأرقام الأربعة السرية الحالية للخط لتثبيت الرقم الإضافي.'
+          : 'أدخل 4 أرقام سرية لتثبيت ملكية الرقم باسمك.'
+      );
       return;
     }
 
     setSubmitting(true);
     try {
+      if (isBonusReservation && onClaimGoldenBonus) {
+        await onClaimGoldenBonus({
+          normalized: activeNormalized,
+          formatted: previewFormatted,
+          countryCode: selectedCountry.code,
+          dialCode: selectedCountry.dialCode,
+          pin4: useGoogleOwnership ? undefined : pinCode,
+        });
+        if (onCancelEdit) onCancelEdit();
+        return;
+      }
+
       const outcome = useGoogleOwnership
         ? await onClaimPermanent({
             normalized: activeNormalized,
@@ -422,14 +473,18 @@ export function NumberSetupPanel({
           <h2 className="text-xl font-bold text-slate-900">
             {isGuestTab
               ? 'تفعيل خط تجريبي ثانٍ في هذه النافذة'
-              : existingAccount
-                ? 'اختيار رقم جديد أو ترقية الخط'
-                : 'احجز رقمك الدولي الدائم'}
+              : isBonusReservation
+                ? `حجز رقم جديد مجاني للعضوية الذهبية (متبقي ${bonusSlotsLeft} من 3)`
+                : existingAccount
+                  ? 'اختيار رقم جديد أو ترقية الخط'
+                  : 'احجز رقمك الدولي الدائم'}
           </h2>
           <p className="text-sm text-slate-500 mt-1">
             {isGuestTab
               ? 'خط مؤقت لاختبار الاتصال مع خطك الرئيسي على نفس الجهاز.'
-              : 'مسموح برقم واحد لكل حساب (7 أيام فعالة للأرقام القياسية، أو العضوية الذهبية السنوية).'}
+              : isBonusReservation
+                ? 'أرقام مجانية بالكامل (عادية أو ملكية) تنتهي وتُجدّد مع عضويتك الذهبية، ولا يمكن تغييرها أو حذفها.'
+                : 'مسموح برقم واحد لكل حساب (7 أيام فعالة للأرقام القياسية، أو العضوية الذهبية السنوية).'}
           </p>
         </div>
 
@@ -605,7 +660,12 @@ export function NumberSetupPanel({
               </span>
             </div>
 
-            {selectedGoldenInfo ? (
+            {isBonusReservation ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold">
+                <Crown className="w-4 h-4" />
+                <span>رقم إضافي مجاني للعضوية الذهبية</span>
+              </span>
+            ) : selectedGoldenInfo ? (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold">
                 <Crown className="w-4 h-4" />
                 <span>{selectedGoldenInfo.reasonLabel}</span>
@@ -624,7 +684,17 @@ export function NumberSetupPanel({
           </div>
 
           {/* Explicit Terms Banner */}
-          {requiresPayment ? (
+          {isBonusReservation ? (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5 leading-relaxed">
+              <div className="font-extrabold flex items-center gap-1.5 text-amber-900">
+                <Crown className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>مشمول مجاناً مع عضويتك الذهبية ({bonusSlotsLeft} متاح من 3)</span>
+              </div>
+              <p>
+                يتم تفعيل هذا الرقم الإضافي <strong>مجاناً</strong> على حسابك، وينتهي ويتجدد تلقائياً مع صلاحية عضويتك الذهبية، ولا يمكن تغييره أو حذفه لاحقاً، وتصلك عليه جميع المكالمات والرسائل والإشعارات مباشرة.
+              </p>
+            </div>
+          ) : requiresPayment ? (
             <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5 leading-relaxed">
               <div className="font-extrabold flex items-center gap-1.5 text-amber-900">
                 <Clock className="w-4 h-4 text-amber-600 shrink-0" />
@@ -657,51 +727,73 @@ export function NumberSetupPanel({
           )}
 
           {/* Display Name & 4-Digit PIN */}
-          <div className="grid sm:grid-cols-12 gap-4 pt-1">
-            <div className={!useGoogleOwnership ? 'sm:col-span-7' : 'sm:col-span-12'}>
-              <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                الاسم الظاهر للمتصلين
-              </label>
-              <input
-                type="text"
-                maxLength={32}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="مثال: أحمد · فلسطين"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-              />
-            </div>
-
-            {!useGoogleOwnership && (
-              <div className="sm:col-span-5">
-                <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 mb-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>
-                    {existingAccount?.authMode === 'pin'
-                      ? 'أكّد الأرقام الـ 4 السرية'
-                      : '4 أرقام سرية (هويتك)'}
-                  </span>
+          {!isBonusReservation ? (
+            <div className="grid sm:grid-cols-12 gap-4 pt-1">
+              <div className={!useGoogleOwnership ? 'sm:col-span-7' : 'sm:col-span-12'}>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                  الاسم الظاهر للمتصلين
                 </label>
                 <input
-                  type="password"
-                  inputMode="numeric"
-                  pattern="\d{4}"
-                  maxLength={4}
-                  dir="ltr"
-                  value={pinCode}
-                  onChange={(e) => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="••••"
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white font-mono-num text-lg tracking-[0.4em] text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  type="text"
+                  maxLength={32}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="مثال: أحمد · فلسطين"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                 />
               </div>
-            )}
-          </div>
+
+              {!useGoogleOwnership && (
+                <div className="sm:col-span-5">
+                  <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 mb-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>
+                      {existingAccount?.authMode === 'pin'
+                        ? 'أكّد الأرقام الـ 4 السرية'
+                        : '4 أرقام سرية (هويتك)'}
+                    </span>
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="\d{4}"
+                    maxLength={4}
+                    dir="ltr"
+                    value={pinCode}
+                    onChange={(e) => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="••••"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white font-mono-num text-lg tracking-[0.4em] text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  />
+                </div>
+              )}
+            </div>
+          ) : !useGoogleOwnership ? (
+            <div className="max-w-xs">
+              <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 mb-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                <span>أكّد الأرقام الـ 4 السرية لحسابك</span>
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="\d{4}"
+                maxLength={4}
+                dir="ltr"
+                value={pinCode}
+                onChange={(e) => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="••••"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white font-mono-num text-lg tracking-[0.4em] text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+              />
+            </div>
+          ) : null}
 
           {!useGoogleOwnership && (
             <p className="text-xs text-slate-500 -mt-2 leading-relaxed">
-              {existingAccount?.authMode === 'pin'
-                ? 'أدخل الأرقام الأربعة السرية الحالية للخط لتثبيت الرقم الجديد مبدئياً لمدة 3 أيام.'
-                : 'بهذه الأرقام الأربعة يصبح الرقم مسجلاً باسمك وتستطيع الدخول به من أي متصفح.'}
+              {isBonusReservation
+                ? 'أدخل الأرقام الأربعة السرية لحسابك لتثبيت الرقم الإضافي وربطه بنفس الحساب.'
+                : existingAccount?.authMode === 'pin'
+                  ? 'أدخل الأرقام الأربعة السرية الحالية للخط لتثبيت الرقم الجديد مبدئياً لمدة 3 أيام.'
+                  : 'بهذه الأرقام الأربعة يصبح الرقم مسجلاً باسمك وتستطيع الدخول به من أي متصفح.'}
             </p>
           )}
 
@@ -723,12 +815,12 @@ export function NumberSetupPanel({
               type="submit"
               disabled={submitting || (!useGoogleOwnership && pinCode.length !== 4)}
               className={`h-12 px-7 rounded-xl text-sm font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                requiresPayment
+                isBonusReservation || requiresPayment
                   ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
                   : 'bg-emerald-600 hover:bg-emerald-700 text-white'
               }`}
             >
-              {requiresPayment ? (
+              {isBonusReservation || requiresPayment ? (
                 <Crown className="w-4 h-4" />
               ) : (
                 <ShieldCheck className="w-4 h-4" />
@@ -736,13 +828,34 @@ export function NumberSetupPanel({
               <span>
                 {submitting
                   ? 'جاري التثبيت...'
-                  : requiresPayment
-                    ? `تثبيت الرقم مبدئياً والانتقال للدفع ($${goldenPriceUsd})`
-                    : 'تأكيد وتثبيت الرقم (تفعيل 7 أيام)'}
+                  : isBonusReservation
+                    ? 'تأكيد وحجز الرقم الإضافي مجاناً'
+                    : requiresPayment
+                      ? `تثبيت الرقم مبدئياً والانتقال للدفع ($${goldenPriceUsd})`
+                      : 'تأكيد وتثبيت الرقم (تفعيل 7 أيام)'}
               </span>
             </button>
           </div>
         </form>
+      ) : isGoldenLockedFromEdit ? (
+        <div className="mt-6 p-5 rounded-2xl bg-amber-50 border border-amber-300 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-extrabold text-amber-950">
+            <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>أصحاب العضوية الذهبية لا يمكنهم تغيير أو حذف أرقامهم المحجوزة</span>
+          </div>
+          <p className="text-xs text-amber-900 leading-relaxed">
+            أرقامك المحجوزة محمية ولا يمكن تعديلها أو حذفها. يمكنك حجز حتى 3 أرقام إضافية مجانية من لوحة حسابك طالما العضوية الذهبية فعالة.
+          </p>
+          {onCancelEdit && (
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+            >
+              العودة إلى لوحة حسابي
+            </button>
+          )}
+        </div>
       ) : (
         /* ================= STEP 1: COUNTRY & NUMBER SELECTION ================= */
         <form
@@ -756,11 +869,15 @@ export function NumberSetupPanel({
           }}
           className="mt-6 space-y-6"
         >
-          {!isGuestTab && accountAlreadyHasLine && (
+          {!isGuestTab && isBonusReservation ? (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 leading-relaxed">
+              <strong>ميزة العضوية الذهبية:</strong> يمكنك اختيار أي رقم عادي أو ملكي أو مخصص ليُضاف إلى حسابك <strong>مجاناً</strong> (متبقي <strong>{bonusSlotsLeft}</strong> من 3 أرقام). تنتهي هذه الأرقام بنهاية العضوية الذهبية وتتجدد مع تجديدها ولا يمكن تغييرها أو حذفها.
+            </div>
+          ) : !isGuestTab && accountAlreadyHasLine ? (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
               <strong>تنبيه نظام الرقم الواحد:</strong> الحساب مسموح له برقم واحد فقط. يمكنك البحث واختيار أي رقم جديد الآن، ولكن تفعيله يتطلب دفع رسوم الاشتراك السنوي (<strong>${goldenPriceUsd}/سنة</strong>) ويتم تثبيته مبدئياً لمدة <strong>3 أيام</strong> مع إغلاق وتعليق رقمك السابق لمدة 30 يوماً.
             </div>
-          )}
+          ) : null}
 
           {/* Step 1A: Country & International Dial Code */}
           <div>
@@ -1023,7 +1140,9 @@ export function NumberSetupPanel({
                         </span>
 
                         <span className="text-[10px] font-bold text-amber-800">
-                          عضوية ذهبية (${goldenPriceUsd}/سنة) · حجز مبدئي 3 أيام
+                          {isBonusReservation
+                            ? 'مشمول مجاناً مع العضوية الذهبية'
+                            : `عضوية ذهبية ($${goldenPriceUsd}/سنة) · حجز مبدئي 3 أيام`}
                         </span>
                       </div>
                     );
@@ -1078,7 +1197,9 @@ export function NumberSetupPanel({
                     <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-center gap-2 text-xs text-amber-950 font-bold">
                       <Crown className="w-4 h-4 text-amber-600 shrink-0" />
                       <span>
-                        تم تمييز هذا الرقم كـ «{customGoldenAnalysis.reasonLabel}» — يتطلب تأكيد العضوية الذهبية (${goldenPriceUsd}/سنة) مع تثبيت مبدئي 3 أيام.
+                        {isBonusReservation
+                          ? `تم تمييز هذا الرقم كـ «${customGoldenAnalysis.reasonLabel}» — مشمول مجاناً مع عضويتك الذهبية.`
+                          : `تم تمييز هذا الرقم كـ «${customGoldenAnalysis.reasonLabel}» — يتطلب تأكيد العضوية الذهبية ($${goldenPriceUsd}/سنة) مع تثبيت مبدئي 3 أيام.`}
                       </span>
                     </div>
                   )}

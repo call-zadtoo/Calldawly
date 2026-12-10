@@ -48,6 +48,7 @@ import type {
   ChatMessage,
   ChatReplyRef,
   DirectoryEntry,
+  ExtraLineRecord,
   LineTier,
   PaymentMethodId,
   PaymentMethodsConfig,
@@ -300,6 +301,46 @@ export function isAccountTrialExpired(acc: UserLineAccount | null): boolean {
       acc.trialExpiresAtMs > 0 &&
       Date.now() > acc.trialExpiresAtMs
   );
+}
+
+export function parseGoldenExpiryMs(goldenExpiresAt?: string): number {
+  if (!goldenExpiresAt) return 0;
+  const raw = goldenExpiresAt.trim();
+  if (!raw) return 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const ms = Date.parse(`${raw}T23:59:59.999Z`);
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+export function isGoldenMembershipActive(acc: UserLineAccount | null): boolean {
+  if (!acc || acc.isGuest || !acc.isGolden) return false;
+  const expiryMs = parseGoldenExpiryMs(acc.goldenExpiresAt);
+  if (!expiryMs) return true;
+  return Date.now() <= expiryMs;
+}
+
+function parseExtraLinesField(raw: unknown): ExtraLineRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ExtraLineRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<ExtraLineRecord>;
+    const normalized = normalizePhoneDigits(String(rec.normalized || ''));
+    if (normalized.length < 7 || normalized.length > 16) continue;
+    const detected = detectCountryFromDigits(normalized);
+    out.push({
+      normalized,
+      formatted: String(rec.formatted || formatInternationalNumber(normalized)),
+      countryCode: String(rec.countryCode || detected?.code || 'PS'),
+      dialCode: String(rec.dialCode || detected?.dialCode || '+970'),
+      createdAtMs: Number(rec.createdAtMs || Date.now()),
+    });
+    if (out.length >= 3) break;
+  }
+  return out;
 }
 
 export interface ClaimLineOutcome {
@@ -1137,6 +1178,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           awayGreetingText?: string;
           awayGreetingAudio?: string;
           blockedNumbers?: string[];
+          extraLines?: ExtraLineRecord[];
           createdAt?: { toDate?: () => Date };
         };
         if (data.banned) {
@@ -1145,7 +1187,11 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           setErrorBanner('تم حجب هذا الحساب من قبل إدارة التطبيق.');
           return false;
         }
-        if (!data.active || data.purged || data.normalized !== savedPin.normalized) {
+        const parsedExtras = parseExtraLinesField(data.extraLines);
+        const matchesPrimaryOrBonus =
+          data.normalized === savedPin.normalized ||
+          parsedExtras.some((e) => e.normalized === savedPin.normalized);
+        if (!data.active || data.purged || !matchesPrimaryOrBonus) {
           writeLocalPinSession(null);
           pinSessionRef.current = null;
           return false;
@@ -1244,6 +1290,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           rejectAllCalls: Boolean(data.rejectAllCalls),
           awayGreeting: parseAwayConfig(data),
           blockedNumbers: Array.isArray(data.blockedNumbers) ? data.blockedNumbers : [],
+          extraLines: parsedExtras,
           createdAt: data.createdAt?.toDate
             ? data.createdAt.toDate().toISOString()
             : new Date().toISOString(),
@@ -1358,6 +1405,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
             awayGreetingText?: string;
             awayGreetingAudio?: string;
             blockedNumbers?: string[];
+            extraLines?: ExtraLineRecord[];
             createdAt?: { toDate?: () => Date };
           };
           if (data.banned) {
@@ -1472,6 +1520,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
             rejectAllCalls: Boolean(data.rejectAllCalls),
             awayGreeting: parseAwayConfig(data),
             blockedNumbers: Array.isArray(data.blockedNumbers) ? data.blockedNumbers : [],
+            extraLines: parseExtraLinesField(data.extraLines),
             createdAt: data.createdAt?.toDate
               ? data.createdAt.toDate().toISOString()
               : new Date().toISOString(),
@@ -1688,6 +1737,29 @@ export function useWebRtcPhone(isGuestTab: boolean) {
             }));
           }
           soundEngine.playConnectChime();
+
+          const calledFormatted = String(msg.calledFormatted || '');
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            document.hidden
+          ) {
+            try {
+              const preview =
+                incomingMsg.kind === 'text'
+                  ? incomingMsg.text || 'رسالة جديدة'
+                  : incomingMsg.kind === 'voicemail'
+                    ? 'رسالة صوتية جديدة'
+                    : 'رسالة جديدة';
+              const targetSuffix = calledFormatted ? ` (على: ${calledFormatted})` : '';
+              new Notification(`رسالة جديدة من ${incomingMsg.senderName}${targetSuffix}`, {
+                body: preview.slice(0, 100),
+                icon: '/pwa-192x192.png',
+              });
+            } catch {
+              // ignore notification error
+            }
+          }
           return;
         }
 
@@ -1775,6 +1847,10 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           const fromFormatted = String(msg.fromFormatted || formatInternationalNumber(from));
           const fromName = String(msg.fromName || 'متصل دولي');
           const fromCountryCode = String(msg.fromCountryCode || '');
+          const toNumberRaw = normalizePhoneDigits(String(msg.toNumber || ''));
+          const toFormattedRaw = String(
+            msg.toFormatted || (toNumberRaw ? formatInternationalNumber(toNumberRaw) : '')
+          );
           const sdp = msg.sdp as RTCSessionDescriptionInit;
 
           const blocked = accountRef.current?.blockedNumbers || [];
@@ -1819,6 +1895,8 @@ export function useWebRtcPhone(isGuestTab: boolean) {
             peerFormatted: fromFormatted,
             peerName: fromName,
             peerCountryCode: fromCountryCode,
+            calledNormalized: toNumberRaw || undefined,
+            calledFormatted: toFormattedRaw || undefined,
           });
           setCallPhase('incoming');
           soundEngine.startIncomingRing();
@@ -1829,8 +1907,9 @@ export function useWebRtcPhone(isGuestTab: boolean) {
             document.hidden
           ) {
             try {
+              const targetSuffix = toFormattedRaw ? ` · على: ${toFormattedRaw}` : '';
               new Notification('مكالمة دولية واردة — زاد (ZADTOO)', {
-                body: `${fromName} (${fromFormatted})`,
+                body: `${fromName} (${fromFormatted})${targetSuffix}`,
                 icon: '/pwa-192x192.png',
               });
             } catch {
@@ -2101,7 +2180,12 @@ export function useWebRtcPhone(isGuestTab: boolean) {
 
   const checkNumberAvailability = useCallback(async (normalized: string): Promise<boolean> => {
     if (normalized === ECHO_TEST_NUMBER) return false;
-    if (accountRef.current?.normalized === normalized) return true;
+    if (
+      accountRef.current?.normalized === normalized ||
+      accountRef.current?.extraLines?.some((e) => e.normalized === normalized)
+    ) {
+      return true;
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
     try {
       const dirSnap = await getDoc(doc(db, 'lineDirectory', normalized));
@@ -2147,6 +2231,9 @@ export function useWebRtcPhone(isGuestTab: boolean) {
       }
 
       const currentAccount = accountRef.current;
+      if (currentAccount?.isGolden && !currentAccount.purged) {
+        throw new Error('أصحاب العضوية الذهبية لا يمكنهم تغيير أو حذف أرقامهم المحجوزة.');
+      }
       if (currentAccount && currentAccount.normalized === params.normalized && !currentAccount.purged) {
         throw new Error('هذا هو رقمك الحالي بالفعل.');
       }
@@ -2448,6 +2535,9 @@ export function useWebRtcPhone(isGuestTab: boolean) {
 
       const cleanName = (params.displayName.trim() || 'مستخدم ZADTOO').slice(0, 32);
       const currentAccount = accountRef.current;
+      if (currentAccount?.isGolden && !currentAccount.purged) {
+        throw new Error('أصحاب العضوية الذهبية لا يمكنهم تغيير أو حذف أرقامهم المحجوزة.');
+      }
       const existingPinSession = pinSessionRef.current;
       const hasActivePinAccount = Boolean(
         currentAccount && !currentAccount.purged && currentAccount.authMode === 'pin' && existingPinSession
@@ -2780,6 +2870,283 @@ export function useWebRtcPhone(isGuestTab: boolean) {
     [mintWsTicketForPin]
   );
 
+  const claimGoldenBonusLine = useCallback(
+    async (params: {
+      normalized: string;
+      formatted: string;
+      countryCode: string;
+      dialCode: string;
+      pin4?: string;
+    }): Promise<ExtraLineRecord> => {
+      const current = accountRef.current;
+      if (!current || current.isGuest || current.purged) {
+        throw new Error('يرجى تسجيل الدخول بحساب فعّال أولاً.');
+      }
+      if (!isGoldenMembershipActive(current)) {
+        throw new Error('هذه الميزة متاحة لأصحاب العضوية الذهبية الفعّالة فقط. قم بتجديد العضوية الذهبية أولاً.');
+      }
+      if (params.normalized === ECHO_TEST_NUMBER) {
+        throw new Error('لا يمكن حجز رقم اختبار الصوت.');
+      }
+      if (
+        current.normalized === params.normalized ||
+        (current.extraLines || []).some((e) => e.normalized === params.normalized)
+      ) {
+        throw new Error('هذا الرقم محجوز بالفعل ضمن أرقام حسابك.');
+      }
+      if ((current.extraLines?.length || 0) >= 3) {
+        throw new Error('وصلت للحد الأقصى (3 أرقام إضافية مجانية للعضوية الذهبية).');
+      }
+
+      const target = getFirestoreAccountTarget();
+      if (!target) {
+        throw new Error('تعذر تحديد الحساب الحالي لحفظ الرقم الإضافي.');
+      }
+
+      const now = Date.now();
+      const parsedExp = parseGoldenExpiryMs(current.goldenExpiresAt);
+      const holdUntilMs = parsedExp > now ? parsedExp : now + 365 * 24 * 60 * 60 * 1000;
+
+      let isReclaim = false;
+      try {
+        const dirSnap = await getDoc(doc(db, 'lineDirectory', params.normalized));
+        if (dirSnap.exists()) {
+          const d = dirSnap.data() as { active?: boolean; holdUntilMs?: number };
+          const stillHeld = d.active === true && !(d.holdUntilMs && d.holdUntilMs > 0 && now > d.holdUntilMs);
+          if (stillHeld) {
+            throw new Error('هذا الرقم محجوز لمستخدم آخر. اختر رقماً آخر.');
+          }
+          isReclaim = true;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('محجوز لمستخدم آخر')) {
+          throw err;
+        }
+        if (isFirestoreUnavailableError(err)) {
+          throw new Error('تعذر الاتصال بقاعدة البيانات حالياً. تأكد من اتصال الإنترنت وحاول مجدداً.');
+        }
+        handleFirestoreError(err, OperationType.GET, `lineDirectory/${params.normalized}`);
+      }
+
+      const parentSnap = await getDoc(doc(db, target.rootCollection, target.docId));
+      if (!parentSnap.exists()) {
+        throw new Error('تعذر قراءة بيانات الحساب الحالي.');
+      }
+      const rawExtraFromDb = Array.isArray(parentSnap.data()?.extraLines)
+        ? (parentSnap.data()!.extraLines as ExtraLineRecord[])
+        : [];
+      if (rawExtraFromDb.length >= 3) {
+        throw new Error('وصلت للحد الأقصى (3 أرقام إضافية مجانية للعضوية الذهبية).');
+      }
+      if (rawExtraFromDb.some((e) => e.normalized === params.normalized)) {
+        throw new Error('هذا الرقم محجوز بالفعل في حسابك.');
+      }
+
+      const createdAtMs = Math.floor(now);
+      const batch = writeBatch(db);
+
+      if (target.rootCollection === 'pinAccounts') {
+        const existingPinSession = pinSessionRef.current;
+        if (!existingPinSession) {
+          throw new Error('انتهت جلسة الرمز السري. أعد الدخول برقمك.');
+        }
+        if (!params.pin4 || !isValidFourDigitPin(params.pin4)) {
+          throw new Error('أدخل 4 أرقام سرية صحيحة لتثبيت الرقم الإضافي.');
+        }
+        const sessionCheck = await derivePinCredentials(existingPinSession.normalized, params.pin4);
+        if (sessionCheck.lockProof !== existingPinSession.lockProof) {
+          throw new Error('الأرقام السرية الأربعة غير صحيحة.');
+        }
+
+        const newCreds = await derivePinCredentials(params.normalized, params.pin4);
+        let lookupExists = false;
+        try {
+          const lookupSnap = await getDoc(doc(db, 'pinLookup', newCreds.lookupProof));
+          lookupExists = lookupSnap.exists();
+        } catch {
+          lookupExists = false;
+        }
+
+        if (isReclaim) {
+          batch.update(doc(db, 'lineLocks', params.normalized), {
+            ownerUid: target.docId,
+            ownerType: 'pin',
+            active: true,
+            lockProof: newCreds.lockProof,
+            proofEcho: '',
+            holdKind: 'golden_bonus',
+            holdUntilMs,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(doc(db, 'lineLocks', params.normalized), {
+            ownerUid: target.docId,
+            ownerType: 'pin',
+            active: true,
+            lockProof: newCreds.lockProof,
+            proofEcho: '',
+            holdKind: 'golden_bonus',
+            holdUntilMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        batch.set(doc(db, 'lineDirectory', params.normalized), {
+          active: true,
+          ownerType: 'pin',
+          holdKind: 'golden_bonus',
+          holdUntilMs,
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(doc(db, 'linePublicMeta', params.normalized), {
+          displayName: current.displayName,
+          isGolden: true,
+          goldenExpiresAt: current.goldenExpiresAt || '',
+          banned: Boolean(current.banned),
+          rejectAllCalls: Boolean(current.rejectAllCalls),
+          awayGreetingMode: current.awayGreeting?.mode || 'none',
+          awayGreetingText: (current.awayGreeting?.text || '').slice(0, 240),
+          awayGreetingAudio: current.awayGreeting?.audioDataUrl || '',
+          updatedAt: serverTimestamp(),
+        });
+
+        if (lookupExists) {
+          batch.update(doc(db, 'pinLookup', newCreds.lookupProof), {
+            accountId: target.docId,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(doc(db, 'pinLookup', newCreds.lookupProof), {
+            accountId: target.docId,
+            normalized: params.normalized,
+            active: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const newBonusForDb: ExtraLineRecord = {
+          normalized: params.normalized,
+          formatted: params.formatted,
+          countryCode: params.countryCode,
+          dialCode: params.dialCode,
+          createdAtMs,
+          verifyHash: newCreds.verifyHash,
+        };
+
+        batch.update(doc(db, 'pinAccounts', target.docId), {
+          extraLines: [...rawExtraFromDb, newBonusForDb],
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const user = firebaseUserRef.current;
+        if (!user) {
+          throw new Error('يرجى تسجيل الدخول بحساب Google أولاً.');
+        }
+
+        if (isReclaim) {
+          batch.update(doc(db, 'lineLocks', params.normalized), {
+            ownerUid: user.uid,
+            ownerType: 'google',
+            active: true,
+            lockProof: '',
+            proofEcho: '',
+            holdKind: 'golden_bonus',
+            holdUntilMs,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(doc(db, 'lineLocks', params.normalized), {
+            ownerUid: user.uid,
+            ownerType: 'google',
+            active: true,
+            lockProof: '',
+            proofEcho: '',
+            holdKind: 'golden_bonus',
+            holdUntilMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        batch.set(doc(db, 'lineDirectory', params.normalized), {
+          active: true,
+          ownerType: 'google',
+          holdKind: 'golden_bonus',
+          holdUntilMs,
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(doc(db, 'linePublicMeta', params.normalized), {
+          displayName: current.displayName,
+          isGolden: true,
+          goldenExpiresAt: current.goldenExpiresAt || '',
+          banned: Boolean(current.banned),
+          rejectAllCalls: Boolean(current.rejectAllCalls),
+          awayGreetingMode: current.awayGreeting?.mode || 'none',
+          awayGreetingText: (current.awayGreeting?.text || '').slice(0, 240),
+          awayGreetingAudio: current.awayGreeting?.audioDataUrl || '',
+          updatedAt: serverTimestamp(),
+        });
+
+        const newBonusForDb: ExtraLineRecord = {
+          normalized: params.normalized,
+          formatted: params.formatted,
+          countryCode: params.countryCode,
+          dialCode: params.dialCode,
+          createdAtMs,
+        };
+
+        batch.update(doc(db, 'users', user.uid), {
+          extraLines: [...rawExtraFromDb, newBonusForDb],
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
+          throw new Error('تعذر تثبيت هذا الرقم؛ قد يكون محجوزاً لمستخدم آخر أو استُنفد حد الأرقام المجانية.');
+        }
+        if (isFirestoreUnavailableError(err)) {
+          throw new Error('تعذر حفظ الرقم بسبب انقطاع الإنترنت. حاول مجدداً بعد استقرار الاتصال.');
+        }
+        handleFirestoreError(err, OperationType.WRITE, `${target.rootCollection}/${target.docId}`);
+      }
+
+      const cleanBonus: ExtraLineRecord = {
+        normalized: params.normalized,
+        formatted: params.formatted,
+        countryCode: params.countryCode,
+        dialCode: params.dialCode,
+        createdAtMs,
+      };
+      const nextExtraLines = [...(current.extraLines || []), cleanBonus];
+      const updatedAccount: UserLineAccount = {
+        ...current,
+        extraLines: nextExtraLines,
+      };
+      setAccount(updatedAccount);
+      accountRef.current = updatedAccount;
+
+      if (updatedAccount.authMode === 'pin' && pinSessionRef.current) {
+        const ticket = await mintWsTicketForPin(pinSessionRef.current);
+        if (ticket) setWsTicket(ticket);
+      } else if (firebaseUserRef.current) {
+        const ticket = await mintWsTicketForUser(firebaseUserRef.current, updatedAccount);
+        if (ticket) setWsTicket(ticket);
+      }
+
+      return cleanBonus;
+    },
+    [getFirestoreAccountTarget, mintWsTicketForPin, mintWsTicketForUser]
+  );
+
   const restoreLineWithPin = useCallback(
     async (params: { normalized: string; pin4: string; countryCode?: string }) => {
       const candidates = buildNormalizedPinCandidates(params.normalized, params.countryCode);
@@ -2925,6 +3292,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           awayGreetingText?: string;
           awayGreetingAudio?: string;
           blockedNumbers?: string[];
+          extraLines?: ExtraLineRecord[];
           createdAt?: { toDate?: () => Date };
         };
 
@@ -2956,7 +3324,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
 
         const nextSession: PinSessionRecord = {
           accountId,
-          normalized: data.normalized,
+          normalized: creds.normalized,
           lockProof: creds.lockProof,
         };
         const ticket = isAccountLocked ? null : await mintWsTicketForPin(nextSession);
@@ -2993,6 +3361,7 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           rejectAllCalls: Boolean(data.rejectAllCalls),
           awayGreeting: parseAwayConfig(data),
           blockedNumbers: Array.isArray(data.blockedNumbers) ? data.blockedNumbers : [],
+          extraLines: parseExtraLinesField(data.extraLines),
           createdAt: data.createdAt?.toDate
             ? data.createdAt.toDate().toISOString()
             : new Date().toISOString(),
@@ -3055,16 +3424,22 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           avatarUrl: cleanAvatar,
           updatedAt: serverTimestamp(),
         });
-        await setDoc(doc(db, 'linePublicMeta', current.normalized), {
-          displayName: cleanName,
-          isGolden: Boolean(current.isGolden),
-          banned: Boolean(current.banned),
-          rejectAllCalls: Boolean(current.rejectAllCalls),
-          awayGreetingMode: current.awayGreeting?.mode || 'none',
-          awayGreetingText: current.awayGreeting?.text || '',
-          awayGreetingAudio: current.awayGreeting?.audioDataUrl || '',
-          updatedAt: serverTimestamp(),
-        });
+        const allLinesToMeta = [current.normalized, ...(current.extraLines || []).map((e) => e.normalized)];
+        await Promise.all(
+          allLinesToMeta.map((lineNum) =>
+            setDoc(doc(db, 'linePublicMeta', lineNum), {
+              displayName: cleanName,
+              isGolden: Boolean(current.isGolden),
+              goldenExpiresAt: current.goldenExpiresAt || '',
+              banned: Boolean(current.banned),
+              rejectAllCalls: Boolean(current.rejectAllCalls),
+              awayGreetingMode: current.awayGreeting?.mode || 'none',
+              awayGreetingText: current.awayGreeting?.text || '',
+              awayGreetingAudio: current.awayGreeting?.audioDataUrl || '',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+        );
       } catch (err) {
         if (isFirestoreUnavailableError(err)) {
           throw new Error('تعذر تحديث الاسم والصورة لعدم توفر اتصال بقاعدة البيانات حالياً.');
@@ -3122,16 +3497,22 @@ export function useWebRtcPhone(isGuestTab: boolean) {
             blockedNumbers: nextBlocked.slice(0, 200),
             updatedAt: serverTimestamp(),
           });
-          await setDoc(doc(db, 'linePublicMeta', current.normalized), {
-            displayName: current.displayName,
-            isGolden: Boolean(current.isGolden),
-            banned: Boolean(current.banned),
-            rejectAllCalls: nextRejectAll,
-            awayGreetingMode: nextAway.mode,
-            awayGreetingText: (nextAway.text || '').slice(0, 240),
-            awayGreetingAudio: nextAway.audioDataUrl || '',
-            updatedAt: serverTimestamp(),
-          });
+          const allLinesToMeta = [current.normalized, ...(current.extraLines || []).map((e) => e.normalized)];
+          await Promise.all(
+            allLinesToMeta.map((lineNum) =>
+              setDoc(doc(db, 'linePublicMeta', lineNum), {
+                displayName: current.displayName,
+                isGolden: Boolean(current.isGolden),
+                goldenExpiresAt: current.goldenExpiresAt || '',
+                banned: Boolean(current.banned),
+                rejectAllCalls: nextRejectAll,
+                awayGreetingMode: nextAway.mode,
+                awayGreetingText: (nextAway.text || '').slice(0, 240),
+                awayGreetingAudio: nextAway.audioDataUrl || '',
+                updatedAt: serverTimestamp(),
+              }).catch(() => {})
+            )
+          );
         } catch (err) {
           if (isFirestoreUnavailableError(err)) {
             throw new Error('تعذر حفظ الإعدادات لعدم توفر اتصال بالإنترنت حالياً.');
@@ -3249,6 +3630,9 @@ export function useWebRtcPhone(isGuestTab: boolean) {
         const existingPinSession = pinSessionRef.current;
         if (!existingPinSession) {
           throw new Error('انتهت جلسة الرمز السري. أعد الدخول برقمك.');
+        }
+        if (existingPinSession.normalized !== current.normalized) {
+          throw new Error('لتغيير الأرقام السرية الأربعة، يرجى تسجيل الدخول برقمك الرئيسي أولاً.');
         }
         if (!params.currentPin4 || !isValidFourDigitPin(params.currentPin4)) {
           throw new Error('أدخل الأرقام الأربعة الحالية أولاً للتحقق.');
@@ -3652,7 +4036,11 @@ export function useWebRtcPhone(isGuestTab: boolean) {
         );
         return;
       }
-      if (account && clean === account.normalized) {
+      if (
+        account &&
+        (clean === account.normalized ||
+          account.extraLines?.some((e) => e.normalized === clean))
+      ) {
         setErrorBanner('لا يمكنك الاتصال برقمك نفسه.');
         return;
       }
@@ -3934,7 +4322,11 @@ export function useWebRtcPhone(isGuestTab: boolean) {
           'انتهت مدة الـ 7 أيام المجانية؛ قم بترقية الرقم ($10/سنة) لإعادة تفعيل المراسلات.'
         );
       }
-      if (myAcc && cleanTo === myAcc.normalized) {
+      if (
+        myAcc &&
+        (cleanTo === myAcc.normalized ||
+          myAcc.extraLines?.some((e) => e.normalized === cleanTo))
+      ) {
         throw new Error('لا يمكنك مراسلة رقمك نفسه.');
       }
       if (myAcc?.blockedNumbers?.includes(cleanTo)) {
@@ -4168,6 +4560,8 @@ export function useWebRtcPhone(isGuestTab: boolean) {
     signOutAccount,
     claimPermanentLine,
     claimPermanentLineWithPin,
+    claimGoldenBonusLine,
+    isGoldenActive: isGoldenMembershipActive(account),
     restoreLineWithPin,
     updateAccountProfile,
     updatePrivacyAndGreeting,

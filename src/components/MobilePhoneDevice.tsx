@@ -41,6 +41,7 @@ import {
 import {
   isAccountPendingPayment,
   isAccountTrialExpired,
+  isGoldenMembershipActive,
   type WsConnectionStatus,
 } from '../hooks/useWebRtcPhone.ts';
 import type {
@@ -113,6 +114,7 @@ interface MobilePhoneDeviceProps {
   onToggleSpeaker: () => void;
   onSendDtmf: (digit: string) => void;
   onOpenReserveNumber: () => void;
+  onOpenAddGoldenBonus?: () => void;
   onSaveContact: (params: {
     normalized: string;
     name: string;
@@ -182,6 +184,7 @@ export function MobilePhoneDevice({
   onToggleSpeaker,
   onSendDtmf,
   onOpenReserveNumber,
+  onOpenAddGoldenBonus,
   onSaveContact,
   onToggleFavorite,
   onDeleteContact,
@@ -297,6 +300,8 @@ export function MobilePhoneDevice({
   };
 
   const myPublicLink = account ? buildPublicCallLink(account.normalized) : '';
+  const isGoldenActive = isGoldenMembershipActive(account);
+  const bonusLines = account?.extraLines || [];
 
   const handleCopyShareField = async (kind: 'number' | 'link') => {
     if (!account) return;
@@ -406,6 +411,14 @@ export function MobilePhoneDevice({
                   >
                     {account.formatted}
                   </span>
+                  {account.isGolden && bonusLines.length > 0 && (
+                    <span
+                      title={`${bonusLines.length} أرقام إضافية للعضوية الذهبية`}
+                      className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[9px] font-bold shrink-0"
+                    >
+                      +{bonusLines.length}
+                    </span>
+                  )}
                   {(isAccountPendingPayment(account) || isAccountTrialExpired(account)) && (
                     <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9px] font-bold shrink-0">
                       {isAccountPendingPayment(account) ? 'بانتظار الدفع' : 'مغلق'}
@@ -649,6 +662,16 @@ export function MobilePhoneDevice({
                     {peerCountry.nameAr} · {peerCountry.dialCode}
                   </p>
                 )}
+                {activeCall.calledFormatted && (
+                  <div className="pt-1">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[10px] font-semibold">
+                      <span>الرقم المطلوب:</span>
+                      <span dir="ltr" className="font-mono-num font-bold">
+                        {activeCall.calledFormatted}
+                      </span>
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Compact Mobile Numeric Preview on Incoming Call */}
@@ -746,6 +769,17 @@ export function MobilePhoneDevice({
                   >
                     {activeCall.peerFormatted}
                   </p>
+
+                  {activeCall.direction === 'incoming' && activeCall.calledFormatted && (
+                    <div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[10px] font-semibold">
+                        <span>على الرقم:</span>
+                        <span dir="ltr" className="font-mono-num font-bold">
+                          {activeCall.calledFormatted}
+                        </span>
+                      </span>
+                    </div>
+                  )}
 
                   {callPhase === 'connected' ? (
                     <div className="pt-1 space-y-1">
@@ -1306,6 +1340,55 @@ export function MobilePhoneDevice({
                           </button>
                         </div>
                       </div>
+
+                      {account.isGolden && (
+                        <div className="p-3 rounded-2xl bg-slate-900 border border-amber-500/35 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-amber-300 inline-flex items-center gap-1">
+                              <Crown className="w-3.5 h-3.5 text-amber-400" />
+                              <span>أرقام الذهبية الإضافية ({bonusLines.length}/3)</span>
+                            </span>
+                            {isGoldenActive && bonusLines.length < 3 && onOpenAddGoldenBonus && (
+                              <button
+                                type="button"
+                                onClick={onOpenAddGoldenBonus}
+                                className="h-7 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold inline-flex items-center gap-1"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>حجز رقم مجاني</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {bonusLines.length === 0 ? (
+                            <p className="text-[10px] text-slate-400 leading-relaxed">
+                              يمكنك حجز حتى 3 أرقام مجانية إضافية تنتهي وتتجدد مع عضويتك الذهبية بدون تغيير أو حذف.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {bonusLines.map((ex) => (
+                                <div
+                                  key={ex.normalized}
+                                  className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                                >
+                                  <span dir="ltr" className="font-mono-num text-[11px] font-bold text-amber-200 truncate">
+                                    {ex.formatted}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void navigator.clipboard.writeText(ex.formatted).catch(() => {});
+                                    }}
+                                    className="h-6 px-2 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 font-semibold shrink-0"
+                                  >
+                                    نسخ
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <button
                         type="button"

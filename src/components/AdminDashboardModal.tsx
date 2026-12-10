@@ -46,6 +46,7 @@ import {
 import { auth, db, googleProvider } from '../firebase.ts';
 import type {
   AdminMemberRecord,
+  ExtraLineRecord,
   GoldenUpgradeRequest,
   LineTier,
   PaymentMethodsConfig,
@@ -247,6 +248,7 @@ export function AdminDashboardModal({
           pendingNormalized?: string;
           pendingFormatted?: string;
           banned?: boolean;
+          extraLines?: ExtraLineRecord[];
           createdAt?: { toMillis?: () => number };
         };
         if (!data.normalized) return;
@@ -268,6 +270,7 @@ export function AdminDashboardModal({
           pendingFormatted: data.pendingFormatted,
           banned: Boolean(data.banned),
           active: true,
+          extraLines: Array.isArray(data.extraLines) ? data.extraLines : [],
           createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : 0,
         });
       });
@@ -289,6 +292,7 @@ export function AdminDashboardModal({
           pendingFormatted?: string;
           banned?: boolean;
           active?: boolean;
+          extraLines?: ExtraLineRecord[];
           createdAt?: { toMillis?: () => number };
         };
         if (!data.normalized) return;
@@ -310,6 +314,7 @@ export function AdminDashboardModal({
           pendingFormatted: data.pendingFormatted,
           banned: Boolean(data.banned),
           active: data.active !== false,
+          extraLines: Array.isArray(data.extraLines) ? data.extraLines : [],
           createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : 0,
         });
       });
@@ -442,32 +447,41 @@ export function AdminDashboardModal({
 
   const handleToggleBan = async (member: AdminMemberRecord) => {
     const nextBanned = !member.banned;
+    const allNumbers = [member.normalized, ...(member.extraLines || []).map((e) => e.normalized)];
     try {
       await updateDoc(doc(db, member.collectionType, member.id), {
         banned: nextBanned,
         updatedAt: serverTimestamp(),
       });
-      await setDoc(
-        doc(db, 'linePublicMeta', member.normalized),
-        {
-          displayName: member.displayName,
-          banned: nextBanned,
-          isGolden: member.isGolden,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
+      await Promise.all(
+        allNumbers.map((num) =>
+          setDoc(
+            doc(db, 'linePublicMeta', num),
+            {
+              displayName: member.displayName,
+              banned: nextBanned,
+              isGolden: member.isGolden,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        )
       );
       if (nextBanned && firebaseUser) {
         const token = await firebaseUser.getIdToken();
-        await fetch('/api/admin/disconnect-line', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-            'X-Requested-With': 'XMLHttpRequest',
-          },
-          body: JSON.stringify({ normalized: member.normalized }),
-        });
+        await Promise.all(
+          allNumbers.map((num) =>
+            fetch('/api/admin/disconnect-line', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              body: JSON.stringify({ normalized: num }),
+            }).catch(() => {})
+          )
+        );
       }
       setMembers((prev) =>
         prev.map((m) => (m.id === member.id ? { ...m, banned: nextBanned } : m))
@@ -486,6 +500,10 @@ export function AdminDashboardModal({
     const nextExpires = nextGolden
       ? customDate || member.goldenExpiresAt || defaultExpiry
       : '';
+    const parsedExpiryMs =
+      nextGolden && nextExpires ? Date.parse(`${nextExpires.slice(0, 10)}T23:59:59.999Z`) : 0;
+    const bonusHoldUntilMs =
+      nextGolden && !Number.isNaN(parsedExpiryMs) && parsedExpiryMs > 0 ? parsedExpiryMs : 0;
 
     try {
       await updateDoc(doc(db, member.collectionType, member.id), {
@@ -525,6 +543,63 @@ export function AdminDashboardModal({
         },
         { merge: true }
       );
+
+      // Sync all Golden bonus numbers' expiration / renewal alongside the membership
+      const extras = member.extraLines || [];
+      if (extras.length > 0) {
+        await Promise.all(
+          extras.flatMap((ex) => [
+            setDoc(
+              doc(db, 'lineLocks', ex.normalized),
+              {
+                active: nextGolden,
+                holdKind: nextGolden ? 'golden_bonus' : 'none',
+                holdUntilMs: bonusHoldUntilMs,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            ).catch(() => {}),
+            setDoc(
+              doc(db, 'lineDirectory', ex.normalized),
+              {
+                active: nextGolden,
+                holdKind: nextGolden ? 'golden_bonus' : 'none',
+                holdUntilMs: bonusHoldUntilMs,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            ).catch(() => {}),
+            setDoc(
+              doc(db, 'linePublicMeta', ex.normalized),
+              {
+                displayName: member.displayName,
+                isGolden: nextGolden,
+                goldenExpiresAt: nextExpires,
+                banned: member.banned,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            ).catch(() => {}),
+          ])
+        );
+        if (!nextGolden && firebaseUser) {
+          const token = await firebaseUser.getIdToken();
+          await Promise.all(
+            extras.map((ex) =>
+              fetch('/api/admin/disconnect-line', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                  'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ normalized: ex.normalized }),
+              }).catch(() => {})
+            )
+          );
+        }
+      }
+
       setMembers((prev) =>
         prev.map((m) =>
           m.id === member.id
@@ -537,31 +612,53 @@ export function AdminDashboardModal({
             : m
         )
       );
-      setStatusNotice('تم تحديث صلاحية العضوية الذهبية وتاريخ الانتهاء.');
+      setStatusNotice('تم تحديث صلاحية العضوية الذهبية وتاريخ الانتهاء ومزامنة أرقامها الإضافية.');
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : 'تعذر تحديث العضوية الذهبية.');
     }
   };
 
   const handleDeleteMember = async (member: AdminMemberRecord) => {
+    const allNumbers = [member.normalized, ...(member.extraLines || []).map((e) => e.normalized)];
     try {
       if (firebaseUser) {
         const token = await firebaseUser.getIdToken();
-        await fetch('/api/admin/disconnect-line', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-            'X-Requested-With': 'XMLHttpRequest',
-          },
-          body: JSON.stringify({ normalized: member.normalized }),
-        }).catch(() => {});
+        await Promise.all(
+          allNumbers.map((num) =>
+            fetch('/api/admin/disconnect-line', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              body: JSON.stringify({ normalized: num }),
+            }).catch(() => {})
+          )
+        );
       }
+
+      const pinLookupCleanups: Promise<unknown>[] = [];
+      if (member.collectionType === 'pinAccounts') {
+        for (const num of allNumbers) {
+          pinLookupCleanups.push(
+            getDocs(query(collection(db, 'pinLookup'), where('normalized', '==', num)))
+              .then((snap) =>
+                Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {})))
+              )
+              .catch(() => {})
+          );
+        }
+      }
+
       await Promise.all([
         deleteDoc(doc(db, member.collectionType, member.id)),
-        deleteDoc(doc(db, 'lineLocks', member.normalized)).catch(() => {}),
-        deleteDoc(doc(db, 'lineDirectory', member.normalized)).catch(() => {}),
-        deleteDoc(doc(db, 'linePublicMeta', member.normalized)).catch(() => {}),
+        ...allNumbers.flatMap((num) => [
+          deleteDoc(doc(db, 'lineLocks', num)).catch(() => {}),
+          deleteDoc(doc(db, 'lineDirectory', num)).catch(() => {}),
+          deleteDoc(doc(db, 'linePublicMeta', num)).catch(() => {}),
+        ]),
+        ...pinLookupCleanups,
       ]);
       setMembers((prev) => prev.filter((m) => m.id !== member.id));
       setStatusNotice(`تم حذف العضو وتحرير الرقم ${member.formatted}`);
@@ -1369,6 +1466,22 @@ export function AdminDashboardModal({
                           <div dir="ltr" className="font-mono-num text-xs text-slate-600 text-left">
                             {member.formatted}
                           </div>
+                          {member.extraLines && member.extraLines.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <span className="text-[10px] font-bold text-amber-800">
+                                أرقام ذهبية إضافية ({member.extraLines.length}/3):
+                              </span>
+                              {member.extraLines.map((ex) => (
+                                <span
+                                  key={ex.normalized}
+                                  dir="ltr"
+                                  className="px-1.5 py-0.5 rounded bg-amber-100/80 border border-amber-300 font-mono-num text-[10px] font-bold text-amber-950"
+                                >
+                                  {ex.formatted}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           {member.pendingFormatted && (
                             <div className="text-[11px] text-amber-700 font-semibold">
                               رقم بديل معلق (3 أيام):{' '}

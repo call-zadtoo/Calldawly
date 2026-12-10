@@ -15,6 +15,7 @@ import {
   LogOut,
   PhoneCall,
   PhoneOff,
+  Plus,
   Radio,
   Share2,
   Shield,
@@ -29,6 +30,7 @@ import { getCountryByCode, normalizePhoneDigits } from '../data/countries.ts';
 import {
   isAccountPendingPayment,
   isAccountTrialExpired,
+  isGoldenMembershipActive,
   type WsConnectionStatus,
 } from '../hooks/useWebRtcPhone.ts';
 import type { AwayGreetingConfig, AwayGreetingMode, UserLineAccount } from '../types.ts';
@@ -53,6 +55,7 @@ interface AccountLineCardProps {
   goldenPriceUsd: number;
   onEchoTest: () => void;
   onEditNumber: () => void;
+  onAddGoldenBonus: () => void;
   onOpenGoldenCheckout: (target?: GoldenCheckoutTargetInput) => void;
   onUpdateProfile: (params: { displayName: string; avatarUrl?: string }) => Promise<void>;
   onUpdatePrivacyAndGreeting: (params: {
@@ -84,6 +87,7 @@ export function AccountLineCard({
   goldenPriceUsd,
   onEchoTest,
   onEditNumber,
+  onAddGoldenBonus,
   onOpenGoldenCheckout,
   onUpdateProfile,
   onUpdatePrivacyAndGreeting,
@@ -93,6 +97,7 @@ export function AccountLineCard({
   onSignOut,
 }: AccountLineCardProps) {
   const [copiedType, setCopiedType] = useState<'number' | 'link' | null>(null);
+  const [copiedBonusKey, setCopiedBonusKey] = useState<string | null>(null);
   const [notifStatus, setNotifStatus] = useState<NotificationPermission>(
     typeof Notification !== 'undefined' ? Notification.permission : 'default'
   );
@@ -151,6 +156,8 @@ export function AccountLineCard({
   const isPendingPay = isAccountPendingPayment(account);
   const isTrialExpired = isAccountTrialExpired(account);
   const isLocked = isPendingPay || isTrialExpired;
+  const isGoldenActive = isGoldenMembershipActive(account);
+  const extraLines = account.extraLines || [];
   const hasPendingSwitch = Boolean(
     account.pendingNormalized &&
       account.pendingHoldUntilMs &&
@@ -163,6 +170,17 @@ export function AccountLineCard({
       await navigator.clipboard.writeText(text);
       setCopiedType(kind);
       window.setTimeout(() => setCopiedType(null), 2200);
+    } catch {
+      // ignore clipboard fallback
+    }
+  };
+
+  const handleCopyBonus = async (normalized: string, text: string, kind: 'number' | 'link') => {
+    const key = `${normalized}:${kind}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedBonusKey(key);
+      window.setTimeout(() => setCopiedBonusKey(null), 2000);
     } catch {
       // ignore clipboard fallback
     }
@@ -673,6 +691,139 @@ export function AccountLineCard({
         </div>
       </div>
 
+      {/* Golden Membership Bonus Numbers Panel (Up to 3 Free Numbers, No Swap/Delete, Unified Incoming Calls) */}
+      {account.isGolden && !account.isGuest && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-50 via-amber-50/60 to-white border border-amber-300/90 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Crown className="w-4 h-4 text-amber-600 shrink-0" />
+                <h3 className="text-sm font-extrabold text-amber-950">
+                  الأرقام المجانية الإضافية للعضوية الذهبية ({extraLines.length} / 3)
+                </h3>
+                <span className="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[10px] font-bold text-amber-900 inline-flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-amber-700" />
+                  <span>محمية بدون تغيير أو حذف</span>
+                </span>
+              </div>
+              <p className="text-xs text-amber-900/90 leading-relaxed">
+                بامتلاكك العضوية الذهبية يمكنك حجز حتى <strong>3 أرقام إضافية مجانية</strong> تنتهي وتُجدد تلقائياً مع عضويتك الذهبية، وتستقبل جميع الاتصالات والرسائل والإشعارات على أي رقم منها مباشرة هنا.
+              </p>
+            </div>
+
+            {isGoldenActive && extraLines.length < 3 ? (
+              <button
+                type="button"
+                onClick={onAddGoldenBonus}
+                className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>حجز رقم جديد مجاني (متبقي {3 - extraLines.length})</span>
+              </button>
+            ) : !isGoldenActive ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenGoldenCheckout({
+                    normalized: account.normalized,
+                    formatted: account.formatted,
+                    reasonLabel: `تجديد العضوية الذهبية (${goldenPriceUsd}$/سنة)`,
+                  })
+                }
+                className="h-10 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Crown className="w-4 h-4" />
+                <span>تجديد العضوية الذهبية (${goldenPriceUsd}/سنة)</span>
+              </button>
+            ) : (
+              <span className="px-3 py-1.5 rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold shrink-0">
+                تم حجز الحد الأقصى (3 / 3 أرقام إضافية)
+              </span>
+            )}
+          </div>
+
+          {!isGoldenActive && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 font-semibold">
+              انتهت مدة صلاحية العضوية الذهبية — الأرقام الإضافية متوقفة حالياً وتعود للعمل فوراً عند تجديد العضوية الذهبية.
+            </div>
+          )}
+
+          {extraLines.length > 0 && (
+            <div className="grid sm:grid-cols-3 gap-2.5">
+              {extraLines.map((ex, idx) => {
+                const exCountry = getCountryByCode(ex.countryCode);
+                const exLink = buildPublicCallLink(ex.normalized);
+                const numCopied = copiedBonusKey === `${ex.normalized}:number`;
+                const linkCopied = copiedBonusKey === `${ex.normalized}:link`;
+                return (
+                  <div
+                    key={ex.normalized}
+                    className={`p-3 rounded-xl border bg-white flex flex-col justify-between gap-2 ${
+                      isGoldenActive ? 'border-amber-200' : 'border-rose-200 opacity-75'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-bold text-amber-800 inline-flex items-center gap-1">
+                        {exCountry && <span>{exCountry.flag}</span>}
+                        <span>رقم ذهبي إضافي #{idx + 1}</span>
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-500 inline-flex items-center gap-0.5">
+                        <Lock className="w-3 h-3" />
+                        <span>ثابت</span>
+                      </span>
+                    </div>
+
+                    <div
+                      dir="ltr"
+                      className="font-mono-num text-sm font-extrabold text-slate-900 text-left truncate"
+                    >
+                      {ex.formatted}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyBonus(ex.normalized, ex.formatted, 'number')}
+                        className="flex-1 h-7 px-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center justify-center gap-1"
+                      >
+                        {numCopied ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span className="text-emerald-700">تم</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>نسخ</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyBonus(ex.normalized, exLink, 'link')}
+                        className="flex-1 h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1"
+                      >
+                        {linkCopied ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span>تم</span>
+                          </>
+                        ) : (
+                          <>
+                            <Link2 className="w-3 h-3" />
+                            <span>رابط</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Inline Profile Photo, Display Name, 4-Digit PIN & Privacy / Away Greeting Triggers */}
       {!account.isGuest && (
         <div className="space-y-3">
@@ -1064,7 +1215,7 @@ export function AccountLineCard({
         </div>
 
         <div className="flex items-center gap-2">
-          {!account.isGuest && (
+          {!account.isGuest && !account.isGolden && (
             <button
               type="button"
               onClick={onEditNumber}

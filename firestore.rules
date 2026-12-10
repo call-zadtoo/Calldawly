@@ -66,7 +66,33 @@ service cloud.firestore {
     }
 
     function isValidHoldKind(val) {
-      return val in ['none', 'trial_grace', 'pending_payment', 'replaced_hold'];
+      return val in ['none', 'trial_grace', 'pending_payment', 'replaced_hold', 'golden_bonus'];
+    }
+
+    function isValidExtraLine(item) {
+      return item is map &&
+        item.keys().hasAll(['normalized', 'formatted', 'countryCode', 'dialCode', 'createdAtMs']) &&
+        item.keys().hasOnly(['normalized', 'formatted', 'countryCode', 'dialCode', 'createdAtMs', 'verifyHash']) &&
+        isValidLineId(item.normalized) &&
+        item.formatted is string &&
+        item.formatted.size() >= 7 &&
+        item.formatted.size() <= 32 &&
+        item.countryCode is string &&
+        item.countryCode.size() >= 2 &&
+        item.countryCode.size() <= 6 &&
+        item.dialCode is string &&
+        item.dialCode.size() >= 2 &&
+        item.dialCode.size() <= 6 &&
+        isValidEpochMs(item.createdAtMs) &&
+        (!('verifyHash' in item) || isValidHex64(item.verifyHash));
+    }
+
+    function isValidExtraLinesList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 3 &&
+        (listVal.size() < 1 || isValidExtraLine(listVal[0])) &&
+        (listVal.size() < 2 || isValidExtraLine(listVal[1])) &&
+        (listVal.size() < 3 || isValidExtraLine(listVal[2]));
     }
 
     function isValidEpochMs(val) {
@@ -204,6 +230,7 @@ service cloud.firestore {
           'awayGreetingText',
           'awayGreetingAudio',
           'blockedNumbers',
+          'extraLines',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -243,6 +270,7 @@ service cloud.firestore {
         (!('awayGreetingText' in data) || (data.awayGreetingText is string && data.awayGreetingText.size() <= 240)) &&
         (!('awayGreetingAudio' in data) || isValidAudioDataUrl(data.awayGreetingAudio)) &&
         (!('blockedNumbers' in data) || isValidBlockedList(data.blockedNumbers)) &&
+        (!('extraLines' in data) || isValidExtraLinesList(data.extraLines)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -285,6 +313,7 @@ service cloud.firestore {
           'awayGreetingText',
           'awayGreetingAudio',
           'blockedNumbers',
+          'extraLines',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -324,6 +353,7 @@ service cloud.firestore {
         (!('awayGreetingText' in data) || (data.awayGreetingText is string && data.awayGreetingText.size() <= 240)) &&
         (!('awayGreetingAudio' in data) || isValidAudioDataUrl(data.awayGreetingAudio)) &&
         (!('blockedNumbers' in data) || isValidBlockedList(data.blockedNumbers)) &&
+        (!('extraLines' in data) || isValidExtraLinesList(data.extraLines)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -591,7 +621,10 @@ service cloud.firestore {
         isEmailVerified() &&
         isValidLineId(normalized) &&
         exists(/databases/$(database)/documents/lineLocks/$(normalized)) &&
-        get(/databases/$(database)/documents/lineLocks/$(normalized)).data.ownerUid == request.auth.uid
+        get(/databases/$(database)/documents/lineLocks/$(normalized)).data.ownerUid == request.auth.uid &&
+        (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          !('isGolden' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isGolden == false)
       );
     }
 
@@ -721,7 +754,10 @@ service cloud.firestore {
         isEmailVerified() &&
         isValidLineId(normalized) &&
         existing().ownerUid == request.auth.uid &&
-        isLineLockReclaimable(existing())
+        isLineLockReclaimable(existing()) &&
+        (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          !('isGolden' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isGolden == false)
       );
     }
 
@@ -779,6 +815,7 @@ service cloud.firestore {
         (!('banned' in incoming()) || incoming().banned == false) &&
         (!('lineTier' in incoming()) || incoming().lineTier in ['free_trial', 'pending_payment']) &&
         (!('purged' in incoming()) || incoming().purged == false) &&
+        (!('extraLines' in incoming()) || incoming().extraLines.size() == 0) &&
         existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)) &&
         getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.ownerUid == accountId &&
         getAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)).data.active == true;
@@ -812,8 +849,9 @@ service cloud.firestore {
                 getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.active == true &&
                 getAfter(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.lockProof != get(/databases/$(database)/documents/lineLocks/$(existing().normalized)).data.lockProof
               ) ||
-              // Action 3: Reserve a pending paid number selection (3-day hold) while keeping existing line intact
+              // Action 3: Reserve a pending paid number selection (3-day hold) while keeping existing line intact (disabled for Golden members)
               (
+                (!('isGolden' in existing()) || existing().isGolden == false) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'pendingNormalized',
                   'pendingFormatted',
@@ -836,11 +874,34 @@ service cloud.firestore {
                   'updatedAt'
                 ]) &&
                 incoming().pendingNormalized == ''
+              ) ||
+              // Action 4b: Golden member reserves up to 3 free bonus lines (append-only, cannot edit or remove)
+              (
+                'isGolden' in existing() &&
+                existing().isGolden == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['extraLines', 'updatedAt']) &&
+                incoming().extraLines is list &&
+                incoming().extraLines.size() <= 3 &&
+                (
+                  (!('extraLines' in existing()) && incoming().extraLines.size() == 1) ||
+                  (
+                    'extraLines' in existing() &&
+                    existing().extraLines is list &&
+                    incoming().extraLines.size() == existing().extraLines.size() + 1 &&
+                    (existing().extraLines.size() < 1 || incoming().extraLines[0] == existing().extraLines[0]) &&
+                    (existing().extraLines.size() < 2 || incoming().extraLines[1] == existing().extraLines[1])
+                  )
+                ) &&
+                existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)) &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)).data.ownerUid == accountId &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)).data.active == true &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)).data.holdKind == 'golden_bonus'
               )
             )
           ) ||
-          // Action 5: Deactivate purged/expired free trial or expired 3-day pending payment account
+          // Action 5: Deactivate purged/expired free trial or expired 3-day pending payment account (not allowed on Golden)
           (
+            (!('isGolden' in existing()) || existing().isGolden == false) &&
             existing().active == true &&
             incoming().active == false &&
             incoming().purged == true &&
@@ -922,6 +983,7 @@ service cloud.firestore {
         (!('banned' in incoming()) || incoming().banned == false) &&
         (!('lineTier' in incoming()) || incoming().lineTier in ['free_trial', 'pending_payment']) &&
         (!('purged' in incoming()) || incoming().purged == false) &&
+        (!('extraLines' in incoming()) || incoming().extraLines.size() == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().normalized)) &&
@@ -948,8 +1010,9 @@ service cloud.firestore {
                 'blockedNumbers',
                 'updatedAt'
               ]) ||
-              // Action: Reserve a pending paid number (3-day hold) while keeping existing line
+              // Action: Reserve a pending paid number (3-day hold) while keeping existing line (disabled for Golden members)
               (
+                (!('isGolden' in existing()) || existing().isGolden == false) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'pendingNormalized',
                   'pendingFormatted',
@@ -973,8 +1036,31 @@ service cloud.firestore {
                 ]) &&
                 incoming().pendingNormalized == ''
               ) ||
-              // Action: Mark expired free trial or expired 3-day pending line as purged (preserving hasUsedFreeTrial)
+              // Action: Golden Google user reserves up to 3 free bonus lines (append-only, cannot edit or remove)
               (
+                'isGolden' in existing() &&
+                existing().isGolden == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['extraLines', 'updatedAt']) &&
+                incoming().extraLines is list &&
+                incoming().extraLines.size() <= 3 &&
+                (
+                  (!('extraLines' in existing()) && incoming().extraLines.size() == 1) ||
+                  (
+                    'extraLines' in existing() &&
+                    existing().extraLines is list &&
+                    incoming().extraLines.size() == existing().extraLines.size() + 1 &&
+                    (existing().extraLines.size() < 1 || incoming().extraLines[0] == existing().extraLines[0]) &&
+                    (existing().extraLines.size() < 2 || incoming().extraLines[1] == existing().extraLines[1])
+                  )
+                ) &&
+                existsAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)) &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)).data.ownerUid == request.auth.uid &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)).data.active == true &&
+                getAfter(/databases/$(database)/documents/lineLocks/$(incoming().extraLines[incoming().extraLines.size() - 1].normalized)).data.holdKind == 'golden_bonus'
+              ) ||
+              // Action: Mark expired free trial or expired 3-day pending line as purged (not allowed on Golden)
+              (
+                (!('isGolden' in existing()) || existing().isGolden == false) &&
                 incoming().purged == true &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'purged',
@@ -988,6 +1074,7 @@ service cloud.firestore {
               ) ||
               // Action: Previously purged Google user picks a paid number (3-day pending_payment only, never free trial)
               (
+                (!('isGolden' in existing()) || existing().isGolden == false) &&
                 existing().purged == true &&
                 incoming().purged == false &&
                 incoming().lineTier == 'pending_payment' &&
@@ -1012,7 +1099,8 @@ service cloud.firestore {
         isEmailVerified() &&
         isOwner(userId) &&
         isValidId(userId) &&
-        existing().ownerUid == request.auth.uid
+        existing().ownerUid == request.auth.uid &&
+        (!('isGolden' in existing()) || existing().isGolden == false)
       );
 
       match /callHistory/{callId} {

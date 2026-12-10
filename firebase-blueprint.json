@@ -34,7 +34,7 @@
         },
         "holdKind": {
           "type": "string",
-          "enum": ["none", "trial_grace", "pending_payment", "replaced_hold"],
+          "enum": ["none", "trial_grace", "pending_payment", "replaced_hold", "golden_bonus"],
           "description": "Lifecycle hold state controlling when a number becomes reclaimable."
         },
         "holdUntilMs": {
@@ -70,7 +70,7 @@
         },
         "holdKind": {
           "type": "string",
-          "enum": ["none", "trial_grace", "pending_payment", "replaced_hold"]
+          "enum": ["none", "trial_grace", "pending_payment", "replaced_hold", "golden_bonus"]
         },
         "holdUntilMs": {
           "type": "number"
@@ -166,6 +166,7 @@
         "awayGreetingText": { "type": "string", "maxLength": 240 },
         "awayGreetingAudio": { "type": "string", "maxLength": 220000 },
         "blockedNumbers": { "type": "array" },
+        "extraLines": { "type": "array", "description": "Up to 3 free bonus numbers reserved by an active Golden member." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -213,6 +214,7 @@
         "awayGreetingText": { "type": "string", "maxLength": 240 },
         "awayGreetingAudio": { "type": "string", "maxLength": 220000 },
         "blockedNumbers": { "type": "array" },
+        "extraLines": { "type": "array", "description": "Up to 3 free bonus numbers reserved by an active Golden member." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
